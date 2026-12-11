@@ -52,6 +52,43 @@ $ npm run build
 $ npm run start:prod
 ```
 
+## Supabase PostgreSQL on Vercel
+
+Configure secrets in the backend Vercel project's Environment Variables, not in
+source code. Only `NODE_ENV=production` uses hosted connections, preferring
+`POSTGRES_URL` (the Supabase transaction
+pooler), falling back to `POSTGRES_URL_NON_POOLING` only when it is absent.
+Production startup fails if neither URL is set; it never falls back to local PostgreSQL.
+The URL supplies the database username, password, host, port, and database;
+`POSTGRES_HOST`, `POSTGRES_USER`, and the other individual integration variables
+are not needed when a URL is available. No credentials are bundled into the code.
+
+Hosted connections use verified TLS and a maximum of five connections per
+application instance. URL SSL parameters are removed so they cannot override
+certificate verification. If the certificate chain is not trusted by Node,
+install the Supabase-provided CA through `NODE_EXTRA_CA_CERTS` before starting
+Node; do not disable certificate verification.
+
+Schema synchronization is always disabled for production hosted connections.
+Apply the repository's SQL schema scripts
+explicitly using the non-pooling connection before deploying, including the
+base users/workspace schema and revoked-token table for a fresh database.
+The feature SQL scripts assume those base tables already exist. This change
+does not connect to or alter the hosted database.
+
+Local development and tests use only `DB_HOST`, `DB_PORT` (defaults to 5432),
+`DB_USERNAME`, `DB_PASSWORD`, and `DB_NAME`, ignoring hosted URLs even if set. Missing
+local settings or invalid ports fail startup. Local synchronization retains
+its existing non-production behavior.
+
+The app uses TypeORM's PostgreSQL driver, not the Supabase HTTP API, so
+`SUPABASE_*` and `NEST_SUPABASE_*` API keys are not required. Keep private
+Supabase keys and database URLs out of the frontend, especially `VITE_*`
+variables. Existing application JWT authentication still requires its own
+`JWT_ACCESS_SECRET` and `JWT_ACCESS_EXPIRES_IN`; do not substitute the Supabase
+JWT secret. Rotate credentials exposed outside your secret-management system,
+update the Vercel environment variables, and redeploy.
+
 ## Authentication
 
 Routes protected by `JwtGaurd` read the HttpOnly `accessToken` cookie set by login
