@@ -62,6 +62,13 @@ Use the repository root as Vercel's Root Directory. Do not add a
 `functions["src/main.ts"]` rule: Vercel rejects it as an unmatched API function.
 Configure the maximum function duration in Vercel's project settings instead.
 
+The entrypoint starts `bootstrap()` without top-level `await`, following
+[Vercel's NestJS entrypoint example](https://vercel.com/docs/frameworks/backend/nestjs).
+Vercel intercepts `server.listen()` while importing the module and starts the
+captured server afterward. Awaiting bootstrap at module scope can prevent the
+import from completing while Nest waits for the listening callback. Startup
+failures are logged and terminate the process with a nonzero exit code.
+
 Production database connections time out after 10 seconds per connection
 attempt, with at most three startup attempts separated by one second.
 Connection failures are reported by Nest's TypeORM integration instead of

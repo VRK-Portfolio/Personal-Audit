@@ -1,10 +1,10 @@
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module.js';
-import { ValidationPipe } from '@nestjs/common';
+import { Logger, ValidationPipe } from '@nestjs/common';
 import { ApiExceptionFilter } from './common/filters/http-exception.filter.js';
 import cookieParser from 'cookie-parser';
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create(AppModule, { abortOnError: false });
 
   app.useGlobalPipes(
     new ValidationPipe({
@@ -25,4 +25,11 @@ async function bootstrap() {
   
   await app.listen(process.env.PORT ?? 8000);
 }
-await bootstrap();
+void bootstrap().catch((error: unknown) => {
+  Logger.error(
+    'Application startup failed',
+    error instanceof Error ? error.stack : String(error),
+    'Bootstrap',
+  );
+  process.exit(1);
+});
