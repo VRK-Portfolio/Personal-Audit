@@ -98,11 +98,26 @@ Alternatively, install the Supabase-provided CA through `NODE_EXTRA_CA_CERTS`
 before starting Node. Never disable certificate verification.
 
 Schema synchronization is always disabled for production hosted connections.
-Apply the repository's SQL schema scripts
-explicitly using the non-pooling connection before deploying, including the
-base users/workspace schema and revoked-token table for a fresh database.
-The feature SQL scripts assume those base tables already exist. This change
-does not connect to or alter the hosted database.
+For a fresh database, open the connected Supabase project through Vercel's
+Storage page using **Open in Supabase**, then use its SQL Editor to execute
+these scripts against the `public` schema in order:
+
+1. [Base schema](src/database/base.sql): users, workspace, and revoked tokens.
+2. [Custom budget rules](src/database/custom-budget-rules.sql).
+3. [Workspace members](src/database/workspace-members.sql).
+4. [Finance schema](src/database/finance.sql).
+
+Alternatively, apply them using the non-pooling database connection. Verify
+the project matches the backend's configured connection before executing SQL.
+The base script creates missing tables but does not upgrade existing tables;
+apply the documented column/enum changes separately for older databases.
+Run the finance script only once; it intentionally fails if its tables exist.
+Do not enable `synchronize` in production to resolve missing tables.
+An error such as `relation "users" does not exist` means the connected
+database is missing that table or the connection's search path excludes its
+schema. Check with `SELECT to_regclass('public.users');` and
+`SHOW search_path;`. Retry registration after applying the schema; no code
+redeployment is needed for database-only schema changes.
 
 Local development and tests use only `DB_HOST`, `DB_PORT` (defaults to 5432),
 `DB_USERNAME`, `DB_PASSWORD`, and `DB_NAME`, ignoring hosted URLs even if set. Missing
