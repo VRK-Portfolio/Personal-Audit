@@ -112,6 +112,10 @@ the project matches the backend's configured connection before executing SQL.
 The base script creates missing tables but does not upgrade existing tables;
 apply the documented column/enum changes separately for older databases.
 Run the finance script only once; it intentionally fails if its tables exist.
+The scripts enable row-level security without public policies. The backend
+connects using its privileged PostgreSQL role and enforces application
+permissions itself; Supabase anon/authenticated REST clients cannot directly
+access these tables. Do not add public policies for the backend's users table.
 Do not enable `synchronize` in production to resolve missing tables.
 An error such as `relation "users" does not exist` means the connected
 database is missing that table or the connection's search path excludes its

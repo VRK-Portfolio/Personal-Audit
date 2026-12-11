@@ -39,4 +39,8 @@ CREATE TABLE recurring_applications (
 );
 CREATE INDEX recurring_applications_workspace_idx ON recurring_applications ("workspaceId");
 
+ALTER TABLE finance_entries ENABLE ROW LEVEL SECURITY;
+ALTER TABLE recurring_templates ENABLE ROW LEVEL SECURITY;
+ALTER TABLE recurring_applications ENABLE ROW LEVEL SECURITY;
+
 COMMIT;

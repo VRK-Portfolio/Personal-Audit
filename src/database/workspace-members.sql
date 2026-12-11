@@ -7,3 +7,4 @@ CREATE TABLE IF NOT EXISTS workspace_members (
     CONSTRAINT workspace_members_workspace_user_unique UNIQUE ("workspaceId", "userId")
 );
 CREATE INDEX IF NOT EXISTS workspace_members_user_idx ON workspace_members ("userId");
+ALTER TABLE workspace_members ENABLE ROW LEVEL SECURITY;
