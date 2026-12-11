@@ -38,6 +38,9 @@ export function databaseOptions(config: ConfigService): TypeOrmModuleOptions {
             url: connection.toString(),
             ssl: { rejectUnauthorized: true, ...(ca ? { ca } : {}) },
             synchronize: false,
+            connectTimeoutMS: 10_000,
+            retryAttempts: 3,
+            retryDelay: 1_000,
             extra: { max: 5 },
         };
     }

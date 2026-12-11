@@ -14,6 +14,7 @@ describe('Database environment configuration', () => {
         expect(options).toMatchObject({
             url: 'postgres://test_user:test_password@pooler.example.test:6543/postgres?pgbouncer=true',
             ssl: { rejectUnauthorized: true }, synchronize: false, extra: { max: 5 },
+            connectTimeoutMS: 10_000, retryAttempts: 3, retryDelay: 1_000,
         });
     });
 
@@ -79,6 +80,8 @@ describe('Database environment configuration', () => {
         expect(options).toMatchObject({ host: 'localhost', port: 5432, synchronize: true });
         expect(options).not.toHaveProperty('url');
         expect(options).not.toHaveProperty('ssl');
+        expect(options).not.toHaveProperty('connectTimeoutMS');
+        expect(options).not.toHaveProperty('retryAttempts');
     });
 
     it('does not use hosted URLs when local settings are missing', () => {

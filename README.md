@@ -56,6 +56,18 @@ $ npm run start:prod
 
 ## Supabase PostgreSQL on Vercel
 
+The root [vercel.json](vercel.json) selects Vercel's native NestJS framework
+and limits the `src/main.ts` function to 60 seconds. No legacy builders,
+catch-all rewrites, or static output directory are needed.
+Use the repository root as Vercel's Root Directory.
+
+Production database connections time out after 10 seconds per connection
+attempt, with at most three startup attempts separated by one second.
+Connection failures are reported by Nest's TypeORM integration instead of
+waiting indefinitely. These settings do not change local development.
+This bounds connection attempts, not every initialization query, and does
+not establish the cause of a Vercel runtime initialization hang.
+
 Configure secrets in the backend Vercel project's Environment Variables, not in
 source code. Only `NODE_ENV=production` uses hosted connections, preferring
 `POSTGRES_URL` (the Supabase transaction
@@ -96,6 +108,14 @@ variables. Existing application JWT authentication still requires its own
 `JWT_ACCESS_SECRET` and `JWT_ACCESS_EXPIRES_IN`; do not substitute the Supabase
 JWT secret. Rotate credentials exposed outside your secret-management system,
 update the Vercel environment variables, and redeploy.
+
+Set `NODE_ENV=production`, `POSTGRES_URL`, `POSTGRES_SSL_CA` when required,
+`JWT_ACCESS_SECRET`, and `JWT_ACCESS_EXPIRES_IN` (for example, `1h`) in the
+backend project's Production environment. Commit and push the configuration
+to trigger a deployment. After deployment, verify that an OPTIONS request
+from the frontend origin succeeds and POST `/auth/register` with `{}` returns
+an application validation error, not a platform error. A Ready deployment
+alone does not establish API health.
 
 ## Authentication
 
