@@ -1,54 +1,43 @@
-import { Injectable } from "@nestjs/common";
-import { RegisterDto } from "./dto/register.dto";
-import { SafeUser, UsersService,  } from "../users/users.service";
-import { errorResponse, successResponse, type ApiResponse } from "../common/response/api-response";
-import { LoginDto } from "./dto/login.dto";
 import { JwtService } from "@nestjs/jwt";
-import * as bcrypt from "bcrypt";
+import { Injectable, NotFoundException } from "@nestjs/common";
+import { randomUUID } from "node:crypto";
+import { LoginDto } from "./dto/login.dto";
+import { Repository } from "typeorm";
+import { InjectRepository } from "@nestjs/typeorm";
+import { UserEntity } from "../users/entity/users.entity";
+import { TokenRevocationService } from "./revocation/token-revocation.service";
 
 @Injectable()
 export class AuthService {
     constructor(
-        private readonly userService: UsersService,
+        @InjectRepository(UserEntity)
+        private readonly userRepository: Repository<UserEntity>,
         private readonly jwtService: JwtService,
+        private readonly tokenRevocationService: TokenRevocationService,
     ) {}
 
-    private async buildAuthResponse(user: SafeUser): Promise<ApiResponse<SafeUser & { token: string }>> {
-        const accessToken = await this.jwtService.signAsync({ sub: user.id, email: user.email });
-        return successResponse({ ...user, token: accessToken }, 'Login Successful');
-    }
+    async login(dto: LoginDto) {
+        const normalizedEmail = dto.email.toLowerCase();
 
-    async register(dto: RegisterDto): ApiResponse<SafeUser & { token: string }> {
-        const user = await this.userService.create(dto);
-        if(user.success) {
-            return this.buildAuthResponse(user.data);
-        } else {
-            return errorResponse('Registration Failed');
+        const user = await this.userRepository.findOne({ where: {
+            email: normalizedEmail,
+            password: dto.password
+        }});
+        if (!user) {
+            throw new NotFoundException("Invalid email or password");
         }
+
+        const payload = { sub: user.id, email: user.email, jti: randomUUID() };
+        return {
+            ...user,
+            accessToken: this.jwtService.sign(payload),
+        };
     }
 
-    async login(dto: LoginDto): ApiResponse<SafeUser & { token: string }> {
 
-        try {
-            const userWithHash = await this.userService.findByEmailWithPassword(dto.email);
-            
-            if (!userWithHash.success) {
-                return errorResponse('Invalid login credentials');
-            }
-
-            const isPasswordValid = await bcrypt.compare(dto.password, userWithHash.data.passwordHash);
-
-            if (!isPasswordValid) {
-                return errorResponse('Invalid login credentials');
-            }
-
-            if (userWithHash.success) {
-                return this.buildAuthResponse(userWithHash.data);
-            } else {
-                return errorResponse('Invalid login credentials');
-            }
-        } catch {
-            return errorResponse('Invalid login credentials');
-        }
+    async logout(token: string) {
+        await this.tokenRevocationService.revoke(token);
+        return { message: "User logged out successfully", success: true };
     }
+
 }

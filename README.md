@@ -54,11 +54,160 @@ $ npm run start:prod
 
 ## Authentication
 
-For routes protected by `JwtAccessGuard`, send `Authorization: Bearer <token>`.
-Raw tokens without the `Bearer` prefix remain supported for compatibility.
-Missing tokens return HTTP 401 with `{"message":"No token provided","success":false}`.
-Malformed headers and invalid or expired tokens return HTTP 401 with
-`{"message":"Invalid or expired token","success":false}`.
+Routes protected by `JwtGaurd` read the HttpOnly `accessToken` cookie set by login
+and registration. Browser requests must include credentials.
+
+`AuthModule` imports `TokenRevocationModule` once. Its exported revocation service
+is global, so protected feature modules do not need to import that module.
+
+`POST /auth/logout` returns HTTP 200 after storing the current token's SHA-256
+fingerprint in PostgreSQL and clearing its cookie. Subsequent protected requests
+using that token return HTTP 401, including replays from another client. Other
+login sessions remain valid. New tokens have a unique `jti` per issuance.
+Already-authorized requests are not cancelled.
+
+Revocation survives restarts and is shared by application instances using the
+same database. Database failures prevent access instead of bypassing revocation.
+Before production deployment, apply this schema change (development
+`synchronize` also creates it):
+
+```sql
+CREATE TABLE revoked_tokens (
+    token_hash varchar(64) PRIMARY KEY,
+    expires_at timestamptz NOT NULL
+);
+CREATE INDEX ON revoked_tokens (expires_at);
+```
+
+Expired revocations can be periodically removed with
+`DELETE FROM revoked_tokens WHERE expires_at < NOW();`; JWT expiration is still
+checked by the guard. No cleanup job is installed automatically.
+Cookie-authenticated writes also need CSRF protection.
+
+## Workspace fields
+
+Custom rules use `budgetRule: "custom"` and `customBudgetPercentages`, for example
+`{ "needs": 55, "wants": 15, "savings": 25, "debt": 5 }`. Needs, Wants, and
+Savings are required; Debt is optional and defaults to no separate Debt group.
+Percentages must be JSON numbers between 0 and 100 with at most two decimal
+places, totaling exactly 100%. Financial Goals remains Savings-only.
+Updates validate the merged workspace, so unrelated partial updates preserve
+the custom split. Supply the entire percentages object when changing it.
+Switching to a preset clears `customBudgetPercentages`.
+
+Before deploying this feature, apply `src/database/custom-budget-rules.sql`.
+It adds the enum value and nullable JSONB column without changing existing
+preset workspaces. Development schema synchronization also includes them.
+
+Workspace create and update requests accept `debtPartialPayment` as an optional,
+nullable, non-negative amount with up to two decimal places. It is stored in
+`workspace.debt_partial_payment`. Budget rules include the frontend's `50-30-20`,
+`70-20-10`, `50-20-20-10`, and `30-20-40-10`; `60-20-20` remains supported for existing workspaces.
+The existing `life_style_expense_target_per_month` column continues to back
+`discretionaryExpenseTargetPerMonth`.
+
+EMI is included in `essentialExpenseTargetPerMonth`; there is no separate
+`emiPerMonth` request or response field. Before removing an existing
+`emi_per_month` column, back up its values and reconcile them with essential
+expense targets to avoid losing amounts or counting EMI twice. Development
+schema synchronization also removes this column, so reconcile existing data
+before starting the updated application.
+
+Development schema synchronization applies these additions automatically. Before
+production deployment, apply:
+
+```sql
+ALTER TABLE workspace ADD COLUMN debt_partial_payment numeric(10, 2);
+ALTER TYPE budget_rule_enum ADD VALUE IF NOT EXISTS '70-20-10';
+ALTER TYPE budget_rule_enum ADD VALUE IF NOT EXISTS '30-20-40-10';
+```
+
+After reconciling existing EMI values, remove the obsolete column:
+
+```sql
+ALTER TABLE workspace DROP COLUMN IF EXISTS emi_per_month;
+```
+
+Workspace allocations for groups present in the selected rule cannot exceed
+monthly income. Partial updates validate the merged workspace without resetting
+omitted currency, budget-rule, or cycle settings. `cycleStartDate` is an integer
+from 1 through 28; `havingLiabilities` is a JSON boolean.
+
+## Finance API
+
+All routes below require the `accessToken` cookie and workspace ownership or
+membership with the appropriate module permission. Responses use `{ success, message, data }`.
+The base path is `/workspace/:workspaceId/finance`.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET / POST | `/entries` | List or create income, expense, or savings records |
+| PATCH / DELETE | `/entries/:id` | Update or delete a record |
+| GET | `/recurring` | Read `{ templates, applications }` |
+| POST | `/recurring` | Create a monthly template |
+| PATCH / DELETE | `/recurring/:id` | Edit, pause/resume, or delete a template |
+| POST | `/recurring/generate` | Apply missing templates for `{ cycleStart: "YYYY-MM-DD" }` |
+
+## Workspace members (Phase 1)
+
+Apply `src/database/workspace-members.sql` before deploying. It adds memberships
+without changing existing owners or records. Development synchronization also
+creates this table. Workspace listing now includes owned and shared workspaces,
+each with `access: { isOwner, permissions }`.
+
+Only owners can use `/workspace/:workspaceId/members`:
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/` | Owner and current members (public identity fields only) |
+| GET | `/search?email=member@example.com` | Exact, case-insensitive lookup of a registered user |
+| POST | `/` | Grant immediate access with `{ userId, permissions }` |
+| PATCH | `/:memberId` | Replace a member's complete `{ permissions }` |
+| DELETE | `/:memberId` | Revoke access without deleting finance records |
+
+`permissions` contains `income`, `expense`, `savings`, and `recurring`, each
+with boolean `view`, `add`, `edit`, `delete`; `workspace` has boolean `view`
+and `edit`. All modules/actions must be supplied, with no extra keys. At least
+one module must allow View; other actions require that module's View permission.
+Owners always retain full access. Only owners can delete workspaces or manage
+members; settings Edit does not grant either right.
+
+Entry reads filter out kinds without View access. Writes check the matching
+module/action, including the original and new kind when moving records.
+Recurring permissions cover all templates, regardless of destination kind;
+generation additionally requires Add access to every pending destination module
+and is all-or-nothing. Shared workspace configuration is returned to members
+because finance budgets depend on it; settings View controls the settings page.
+Membership changes and writes lock the workspace to serialize revocation.
+Phase 1 sends no email and has no acceptance step; acceptance-based invitations
+are deferred to Phase 2.
+
+Entries accept `{ name, kind, amount, budgetGroup, date, notes? }`.
+Templates use the same fields without `date`, plus optional `isActive`.
+`kind` is `income`, `expense`, or `savings`; `budgetGroup` is `needs`, `wants`,
+`savings`, or `debt`. Amounts must be positive with at most two decimals, no larger
+than `Number.MAX_SAFE_INTEGER / 100`; dates must be valid date-only strings.
+PATCH accepts partial fields. Workspace IDs and recurring provenance are
+server-controlled. All entry dates are returned as `YYYY-MM-DD`.
+
+Savings use only the Financial Goals (`savings`) group and are never duplicated
+as expenses. Expenses use the current rule's non-savings groups; overspending is
+allowed. EMI remains an essential/Needs expense. Lists include historical groups
+so changing the workspace rule does not hide existing records.
+
+Generation is explicit, not scheduled. The date must match the workspace cycle
+start day. One database transaction validates all active pending templates,
+locks the workspace, and saves entries plus unique per-template cycle
+applications. Concurrent/repeated calls do not duplicate records. Applications
+remain after a generated entry is edited/deleted or its template is removed;
+template changes never modify existing entries. Generation returns `{ count }`.
+Deleting a workspace cascades its records, templates, and application history.
+
+Development schema synchronization creates the tables. Before a production
+deployment, apply [the finance schema](src/database/finance.sql) once against the
+existing workspace database, for example `psql "$DATABASE_URL" -v ON_ERROR_STOP=1
+-f src/database/finance.sql`. This script does not reconcile or delete old EMI
+values. Back up and reconcile those separately as described above.
 
 ## Run tests
 
@@ -71,6 +220,13 @@ $ npm run test:e2e
 
 # test coverage
 $ npm run test:cov
+```
+
+PostgreSQL finance integration tests are opt-in. They create and remove a unique
+isolated schema, never existing application records:
+
+```bash
+FINANCE_TEST_DATABASE_URL=postgresql://localhost/postgres npm test -- src/finance/ src/workspace/dto/workspace.dto.spec.ts
 ```
 
 ## Deployment

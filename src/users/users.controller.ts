@@ -1,36 +1,28 @@
-import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, UseGuards } from "@nestjs/common";
-import { SafeUser, UsersService } from "./users.service";
-import { JwtAccessGuard } from "../auth/gaurd/jwt-access.gaurd";
-import { CreateUserDto } from "./dto/create-user.dto";
-import { UpdateUserDto } from "./dto/update-user.dto";
-import type { ApiResponse } from "../common/response/api-response";
-
-@Controller('users')
+import { UsersService } from "./users.service";
+import { UpdateUsersDto } from "./dto/users.dto";
+import { Body, Controller, Patch, UseGuards, Req, Delete, Get } from "@nestjs/common";
+import { JwtGaurd } from "../auth/gaurd/jwt.gaurd";
+import type { AuthenticatedUser } from "../@types/authenticated-user";
+@Controller("users")
 export class UsersController {
     constructor(private readonly usersService: UsersService) {}
 
-    @Post()
-    @UseGuards(JwtAccessGuard)
-    async create(@Body() createUserDto: CreateUserDto): ApiResponse<SafeUser> {
-        // Call the create method from the UsersService here
-        return this.usersService.create(createUserDto);
-    }
-    
-    @Get(':id')
-    @UseGuards(JwtAccessGuard)
-    async getUserById(@Param('id', ParseUUIDPipe) id: string): ApiResponse<SafeUser> {
-        return this.usersService.getUserById(id);
+
+    @Patch("update")
+    @UseGuards(JwtGaurd)
+    async update(@Body() dto: UpdateUsersDto, @Req() req: AuthenticatedUser) {
+        return await this.usersService.update(dto, req.userId);
     }
 
-    @Patch(':id')
-    @UseGuards(JwtAccessGuard)
-    async update(@Body() updateUserDto: UpdateUserDto, @Param('id', ParseUUIDPipe) id: string): ApiResponse<SafeUser> {
-        return this.usersService.update(updateUserDto, id);
+    @Delete("delete")
+    @UseGuards(JwtGaurd)
+    async delete(@Req() req: AuthenticatedUser) {
+        return await this.usersService.delete(req.userId);
     }
 
-    @Delete(':id')
-    @UseGuards(JwtAccessGuard)
-    async delete(@Param('id', ParseUUIDPipe) id: string): ApiResponse<{ id: string }> {
-        return this.usersService.delete(id);
+    @Get("me")
+    @UseGuards(JwtGaurd)
+    async me(@Req() req: AuthenticatedUser) {
+        return await this.usersService.getMe(req.userId);
     }
 }

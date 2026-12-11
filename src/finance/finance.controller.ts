@@ -1,0 +1,57 @@
+import { Body, Controller, Delete, Get, Inject, Param, ParseUUIDPipe, Patch, Post, Req, UseGuards } from '@nestjs/common';
+import { JwtGaurd } from '../auth/gaurd/jwt.gaurd';
+import type { AuthenticatedUser } from '../@types/authenticated-user';
+import { successResponse } from '../common/response/api-response';
+import { CreateFinanceEntryDto, CreateRecurringTemplateDto, GenerateRecurringDto, UpdateFinanceEntryDto, UpdateRecurringTemplateDto } from './finance.dto';
+import { FinanceService } from './finance.service';
+
+@Controller('workspace/:workspaceId/finance')
+@UseGuards(JwtGaurd)
+export class FinanceController {
+    constructor(@Inject(FinanceService) private readonly finance: FinanceService) {}
+
+    @Get('entries')
+    async entries(@Param('workspaceId', ParseUUIDPipe) workspaceId: string, @Req() req: AuthenticatedUser) {
+        return successResponse(await this.finance.entries(workspaceId, req.userId), 'Records retrieved successfully');
+    }
+
+    @Post('entries')
+    async createEntry(@Param('workspaceId', ParseUUIDPipe) workspaceId: string, @Req() req: AuthenticatedUser, @Body() dto: CreateFinanceEntryDto) {
+        return successResponse(await this.finance.createEntry(workspaceId, req.userId, dto), 'Record created successfully');
+    }
+
+    @Patch('entries/:id')
+    async updateEntry(@Param('workspaceId', ParseUUIDPipe) workspaceId: string, @Param('id', ParseUUIDPipe) id: string, @Req() req: AuthenticatedUser, @Body() dto: UpdateFinanceEntryDto) {
+        return successResponse(await this.finance.updateEntry(workspaceId, req.userId, id, dto), 'Record updated successfully');
+    }
+
+    @Delete('entries/:id')
+    async deleteEntry(@Param('workspaceId', ParseUUIDPipe) workspaceId: string, @Param('id', ParseUUIDPipe) id: string, @Req() req: AuthenticatedUser) {
+        return successResponse(await this.finance.deleteEntry(workspaceId, req.userId, id), 'Record deleted successfully');
+    }
+
+    @Get('recurring')
+    async recurring(@Param('workspaceId', ParseUUIDPipe) workspaceId: string, @Req() req: AuthenticatedUser) {
+        return successResponse(await this.finance.recurring(workspaceId, req.userId), 'Recurring items retrieved successfully');
+    }
+
+    @Post('recurring')
+    async createTemplate(@Param('workspaceId', ParseUUIDPipe) workspaceId: string, @Req() req: AuthenticatedUser, @Body() dto: CreateRecurringTemplateDto) {
+        return successResponse(await this.finance.createTemplate(workspaceId, req.userId, dto), 'Recurring item created successfully');
+    }
+
+    @Patch('recurring/:id')
+    async updateTemplate(@Param('workspaceId', ParseUUIDPipe) workspaceId: string, @Param('id', ParseUUIDPipe) id: string, @Req() req: AuthenticatedUser, @Body() dto: UpdateRecurringTemplateDto) {
+        return successResponse(await this.finance.updateTemplate(workspaceId, req.userId, id, dto), 'Recurring item updated successfully');
+    }
+
+    @Delete('recurring/:id')
+    async deleteTemplate(@Param('workspaceId', ParseUUIDPipe) workspaceId: string, @Param('id', ParseUUIDPipe) id: string, @Req() req: AuthenticatedUser) {
+        return successResponse(await this.finance.deleteTemplate(workspaceId, req.userId, id), 'Recurring item deleted successfully');
+    }
+
+    @Post('recurring/generate')
+    async generate(@Param('workspaceId', ParseUUIDPipe) workspaceId: string, @Req() req: AuthenticatedUser, @Body() dto: GenerateRecurringDto) {
+        return successResponse(await this.finance.generate(workspaceId, req.userId, dto.cycleStart), 'Recurring entries generated successfully');
+    }
+}
