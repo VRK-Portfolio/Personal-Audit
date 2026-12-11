@@ -67,9 +67,15 @@ are not needed when a URL is available. No credentials are bundled into the code
 
 Hosted connections use verified TLS and a maximum of five connections per
 application instance. URL SSL parameters are removed so they cannot override
-certificate verification. If the certificate chain is not trusted by Node,
-install the Supabase-provided CA through `NODE_EXTRA_CA_CERTS` before starting
-Node; do not disable certificate verification.
+certificate verification. If Node reports `SELF_SIGNED_CERT_IN_CHAIN`, download
+the CA certificate from Supabase's Database Settings → SSL Configuration and
+set `POSTGRES_SSL_CA` in Vercel's Production environment to the complete PEM
+contents, including the `BEGIN CERTIFICATE` and `END CERTIFICATE` lines.
+Actual newlines and escaped `\n` are supported. Redeploy after setting it.
+An invalid configured certificate fails startup. This setting is ignored in
+local development and tests; certificate verification remains enabled.
+Alternatively, install the Supabase-provided CA through `NODE_EXTRA_CA_CERTS`
+before starting Node. Never disable certificate verification.
 
 Schema synchronization is always disabled for production hosted connections.
 Apply the repository's SQL schema scripts

@@ -1,5 +1,6 @@
 import { ConfigService } from '@nestjs/config';
 import { databaseOptions } from './database.config.js';
+import { rootCertificates } from 'node:tls';
 
 describe('Database environment configuration', () => {
     const config = (values: Record<string, unknown>) => new ConfigService(values, { skipProcessEnv: true });
@@ -21,6 +22,22 @@ describe('Database environment configuration', () => {
             url: 'postgres://test_user:test_password@pooler.example.test:5432/postgres',
             ssl: { rejectUnauthorized: true }, synchronize: false,
         });
+    });
+
+    it.each([false, true])('trusts the configured CA while verifying the server (escaped newlines: %s)', (escaped) => {
+        const certificate = rootCertificates[0];
+        expect(databaseOptions(config({
+            NODE_ENV: 'production', POSTGRES_URL: pooledUrl,
+            POSTGRES_SSL_CA: escaped ? certificate.replace(/\n/g, '\\n') : certificate,
+        }))).toMatchObject({
+            ssl: { rejectUnauthorized: true, ca: certificate.trim() },
+        });
+    });
+
+    it.each(['', 'not-a-certificate'])('rejects an invalid configured CA without echoing its content: %s', (ca) => {
+        expect(() => databaseOptions(config({
+            NODE_ENV: 'production', POSTGRES_URL: pooledUrl, POSTGRES_SSL_CA: ca,
+        }))).toThrow('POSTGRES_SSL_CA must contain a valid PEM CA certificate');
     });
 
     it('does not let URL options disable certificate verification', () => {
@@ -56,6 +73,7 @@ describe('Database environment configuration', () => {
     it.each(['development', 'test', undefined])('ignores hosted URLs outside production: %s', (environment) => {
         const options = databaseOptions(config({
             NODE_ENV: environment, POSTGRES_URL: pooledUrl, POSTGRES_URL_NON_POOLING: directUrl,
+            POSTGRES_SSL_CA: 'ignored outside production',
             DB_HOST: 'localhost', DB_USERNAME: 'test', DB_PASSWORD: 'test-only', DB_NAME: 'test_database',
         }));
         expect(options).toMatchObject({ host: 'localhost', port: 5432, synchronize: true });

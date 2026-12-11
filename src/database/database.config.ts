@@ -1,5 +1,6 @@
 import type { ConfigService } from '@nestjs/config';
 import type { TypeOrmModuleOptions } from '@nestjs/typeorm';
+import { X509Certificate } from 'node:crypto';
 
 export function databaseOptions(config: ConfigService): TypeOrmModuleOptions {
     const production = config.get<string>('NODE_ENV') === 'production';
@@ -23,10 +24,19 @@ export function databaseOptions(config: ConfigService): TypeOrmModuleOptions {
         for (const key of ['sslmode', 'sslcert', 'sslkey', 'sslrootcert']) {
             connection.searchParams.delete(key);
         }
+        const configuredCa = config.get<string>('POSTGRES_SSL_CA');
+        const ca = configuredCa?.replace(/\\n/g, '\n').trim();
+        if (configuredCa !== undefined) {
+            try {
+                new X509Certificate(ca ?? '');
+            } catch {
+                throw new Error('POSTGRES_SSL_CA must contain a valid PEM CA certificate');
+            }
+        }
         return {
             ...base,
             url: connection.toString(),
-            ssl: { rejectUnauthorized: true },
+            ssl: { rejectUnauthorized: true, ...(ca ? { ca } : {}) },
             synchronize: false,
             extra: { max: 5 },
         };
