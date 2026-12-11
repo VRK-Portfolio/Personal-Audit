@@ -91,6 +91,10 @@ update the Vercel environment variables, and redeploy.
 
 ## Authentication
 
+Credentialed browser requests are allowed from `http://localhost:5173` and
+`https://personal-audit.vijayrameshkumar.dev`. Origins do not include a trailing
+slash. Redeploy the backend after changing the CORS allowlist.
+
 Routes protected by `JwtGaurd` read the HttpOnly `accessToken` cookie set by login
 and registration. Browser requests must include credentials.
 
