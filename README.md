@@ -56,10 +56,11 @@ $ npm run start:prod
 
 ## Supabase PostgreSQL on Vercel
 
-The root [vercel.json](vercel.json) selects Vercel's native NestJS framework
-and limits the `src/main.ts` function to 60 seconds. No legacy builders,
-catch-all rewrites, or static output directory are needed.
-Use the repository root as Vercel's Root Directory.
+The root [vercel.json](vercel.json) selects Vercel's native NestJS framework.
+No legacy builders, catch-all rewrites, or static output directory are needed.
+Use the repository root as Vercel's Root Directory. Do not add a
+`functions["src/main.ts"]` rule: Vercel rejects it as an unmatched API function.
+Configure the maximum function duration in Vercel's project settings instead.
 
 Production database connections time out after 10 seconds per connection
 attempt, with at most three startup attempts separated by one second.
