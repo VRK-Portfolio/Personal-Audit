@@ -1,8 +1,8 @@
 import { PartialType } from '@nestjs/mapped-types';
 import { Transform } from 'class-transformer';
 import { IsBoolean, IsDateString, IsIn, IsNotEmpty, IsNumber, IsString, Matches, Max, Min, ValidateIf } from 'class-validator';
-import { budgetGroups, financeKinds } from './finance.entity';
-import type { BudgetGroup, FinanceKind } from './finance.entity';
+import { budgetGroups, financeKinds } from './finance.entity.js';
+import type { BudgetGroup, FinanceKind } from './finance.entity.js';
 
 export class FinanceFieldsDto {
     @IsString()

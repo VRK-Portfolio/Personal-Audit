@@ -6,12 +6,12 @@ import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { createHash, randomUUID } from 'node:crypto';
-import { RevokedToken } from './revoked-token.entity';
-import { TokenRevocationService } from './token-revocation.service';
-import { JwtGaurd } from '../gaurd/jwt.gaurd';
-import { AuthService } from '../auth.service';
-import { UserEntity } from '../../users/entity/users.entity';
-import { TokenRevocationModule } from './token-revocation.module';
+import { RevokedToken } from './revoked-token.entity.js';
+import { TokenRevocationService } from './token-revocation.service.js';
+import { JwtGaurd } from '../gaurd/jwt.gaurd.js';
+import { AuthService } from '../auth.service.js';
+import { UserEntity } from '../../users/entity/users.entity.js';
+import { TokenRevocationModule } from './token-revocation.module.js';
 
 @Module({
     providers: [{

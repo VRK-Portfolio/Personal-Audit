@@ -1,12 +1,12 @@
-import { UserEntity } from "./entity/users.entity";
+import { UserEntity } from "./entity/users.entity.js";
 import { InjectRepository } from "@nestjs/typeorm";
-import { CreateUsersDto, UpdateUsersDto } from "./dto/users.dto";
+import { CreateUsersDto, UpdateUsersDto } from "./dto/users.dto.js";
 import { FindOptionsWhere, Repository } from "typeorm";
 import { ConflictException, NotFoundException } from "@nestjs/common";
-import { errorResponse } from "../common/response/api-response";
+import { errorResponse } from "../common/response/api-response.js";
 import { JwtService } from "@nestjs/jwt";
 import { randomUUID } from "node:crypto";
-import { AuthService } from "../auth/auth.service";
+import { AuthService } from "../auth/auth.service.js";
 
 export class UsersService {
 

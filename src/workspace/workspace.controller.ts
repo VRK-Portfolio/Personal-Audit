@@ -1,8 +1,8 @@
 import { Body, Controller, Delete, Get, Patch, Post, Req, UseGuards } from "@nestjs/common";
-import { WorkspaceService } from "./workspace.service";
-import { JwtGaurd } from "../auth/gaurd/jwt.gaurd";
-import type { AuthenticatedUser } from "../@types/authenticated-user";
-import { CreateWorkspaceDto, UpdateWorkspaceDto, DeleteWorkspaceDto } from "./dto/workspace.dto";
+import { WorkspaceService } from "./workspace.service.js";
+import { JwtGaurd } from "../auth/gaurd/jwt.gaurd.js";
+import type { AuthenticatedUser } from "../@types/authenticated-user.js";
+import { CreateWorkspaceDto, UpdateWorkspaceDto, DeleteWorkspaceDto } from "./dto/workspace.dto.js";
 
 @Controller('workspace')
 export class WorkspaceController {

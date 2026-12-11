@@ -1,9 +1,9 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { JwtGaurd } from '../auth/gaurd/jwt.gaurd';
-import { FinanceController } from './finance.controller';
-import { FinanceEntry, RecurringApplication, RecurringTemplate } from './finance.entity';
-import { FinanceService } from './finance.service';
+import { JwtGaurd } from '../auth/gaurd/jwt.gaurd.js';
+import { FinanceController } from './finance.controller.js';
+import { FinanceEntry, RecurringApplication, RecurringTemplate } from './finance.entity.js';
+import { FinanceService } from './finance.service.js';
 
 @Module({
     imports: [TypeOrmModule.forFeature([FinanceEntry, RecurringTemplate, RecurringApplication])],

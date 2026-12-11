@@ -1,9 +1,9 @@
 import { Body, Controller, Delete, Get, Inject, Param, ParseUUIDPipe, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
-import type { AuthenticatedUser } from '../@types/authenticated-user';
-import { JwtGaurd } from '../auth/gaurd/jwt.gaurd';
-import { successResponse } from '../common/response/api-response';
-import { AddWorkspaceMemberDto, MemberPermissionsDto, SearchMemberDto } from './dto/workspace-member.dto';
-import { WorkspaceMembersService } from './workspace-members.service';
+import type { AuthenticatedUser } from '../@types/authenticated-user.js';
+import { JwtGaurd } from '../auth/gaurd/jwt.gaurd.js';
+import { successResponse } from '../common/response/api-response.js';
+import { AddWorkspaceMemberDto, MemberPermissionsDto, SearchMemberDto } from './dto/workspace-member.dto.js';
+import { WorkspaceMembersService } from './workspace-members.service.js';
 
 @Controller('workspace/:workspaceId/members')
 @UseGuards(JwtGaurd)

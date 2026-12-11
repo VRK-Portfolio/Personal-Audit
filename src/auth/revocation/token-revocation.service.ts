@@ -3,7 +3,7 @@ import { JwtService } from "@nestjs/jwt";
 import { InjectRepository } from "@nestjs/typeorm";
 import { createHash } from "node:crypto";
 import { Repository } from "typeorm";
-import { RevokedToken } from "./revoked-token.entity";
+import { RevokedToken } from "./revoked-token.entity.js";
 
 @Injectable()
 export class TokenRevocationService {

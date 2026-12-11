@@ -1,8 +1,8 @@
 import { Column, CreateDateColumn, Entity, Index, JoinColumn, ManyToOne, PrimaryGeneratedColumn } from 'typeorm';
 import type { Relation } from 'typeorm';
-import { Workspace } from './workspace.entity';
-import { UserEntity } from '../../users/entity/users.entity';
-import type { WorkspacePermissions } from '../workspace-access';
+import { Workspace } from './workspace.entity.js';
+import { UserEntity } from '../../users/entity/users.entity.js';
+import type { WorkspacePermissions } from '../workspace-access.js';
 
 @Entity('workspace_members')
 @Index(['workspaceId', 'userId'], { unique: true })

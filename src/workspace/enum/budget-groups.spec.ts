@@ -1,6 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
-import { workspaceBudgetGroups } from './budget-groups';
-import { BudgetRule } from './workspace.enum';
+import { workspaceBudgetGroups } from './budget-groups.js';
+import { BudgetRule } from './workspace.enum.js';
 
 describe('Custom workspace budget groups', () => {
     it('includes Debt only when a custom percentage is allocated to it', () => {

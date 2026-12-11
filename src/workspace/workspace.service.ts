@@ -1,13 +1,13 @@
 import { Repository } from "typeorm";
-import { Workspace } from "./entities/workspace.entity";
-import { CreateWorkspaceDto, UpdateWorkspaceDto } from "./dto/workspace.dto";
+import { Workspace } from "./entities/workspace.entity.js";
+import { CreateWorkspaceDto, UpdateWorkspaceDto } from "./dto/workspace.dto.js";
 import { BadRequestException, Injectable, UnauthorizedException } from "@nestjs/common";
-import { errorResponse, successResponse } from "../common/response/api-response";
+import { errorResponse, successResponse } from "../common/response/api-response.js";
 import { InjectRepository } from "@nestjs/typeorm";
-import { BudgetRule } from "./enum/workspace.enum";
-import { workspaceBudgetGroups } from "./enum/budget-groups";
-import { ownerAccess, requireAccess, workspaceAccess } from "./workspace-access";
-import { WorkspaceMember } from "./entities/workspace-member.entity";
+import { BudgetRule } from "./enum/workspace.enum.js";
+import { workspaceBudgetGroups } from "./enum/budget-groups.js";
+import { ownerAccess, requireAccess, workspaceAccess } from "./workspace-access.js";
+import { WorkspaceMember } from "./entities/workspace-member.entity.js";
 
 @Injectable()
 export class WorkspaceService {

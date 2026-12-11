@@ -1,6 +1,6 @@
 import { Type } from 'class-transformer';
 import { IsBoolean, IsDefined, IsEmail, IsObject, IsUUID, ValidateNested } from 'class-validator';
-import type { WorkspacePermissions } from '../workspace-access';
+import type { WorkspacePermissions } from '../workspace-access.js';
 
 class SettingsPermissionsDto {
     @IsBoolean()

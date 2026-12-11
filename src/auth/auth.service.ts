@@ -1,11 +1,11 @@
 import { JwtService } from "@nestjs/jwt";
 import { Injectable, NotFoundException } from "@nestjs/common";
 import { randomUUID } from "node:crypto";
-import { LoginDto } from "./dto/login.dto";
+import { LoginDto } from "./dto/login.dto.js";
 import { Repository } from "typeorm";
 import { InjectRepository } from "@nestjs/typeorm";
-import { UserEntity } from "../users/entity/users.entity";
-import { TokenRevocationService } from "./revocation/token-revocation.service";
+import { UserEntity } from "../users/entity/users.entity.js";
+import { TokenRevocationService } from "./revocation/token-revocation.service.js";
 
 @Injectable()
 export class AuthService {

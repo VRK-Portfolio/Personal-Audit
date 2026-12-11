@@ -1,4 +1,4 @@
-import { BudgetRule } from './workspace.enum';
+import { BudgetRule } from './workspace.enum.js';
 import { BadRequestException } from '@nestjs/common';
 
 export type CustomBudgetPercentages = {

@@ -1,9 +1,9 @@
 import { Body, Controller, Delete, Get, Inject, Param, ParseUUIDPipe, Patch, Post, Req, UseGuards } from '@nestjs/common';
-import { JwtGaurd } from '../auth/gaurd/jwt.gaurd';
-import type { AuthenticatedUser } from '../@types/authenticated-user';
-import { successResponse } from '../common/response/api-response';
-import { CreateFinanceEntryDto, CreateRecurringTemplateDto, GenerateRecurringDto, UpdateFinanceEntryDto, UpdateRecurringTemplateDto } from './finance.dto';
-import { FinanceService } from './finance.service';
+import { JwtGaurd } from '../auth/gaurd/jwt.gaurd.js';
+import type { AuthenticatedUser } from '../@types/authenticated-user.js';
+import { successResponse } from '../common/response/api-response.js';
+import { CreateFinanceEntryDto, CreateRecurringTemplateDto, GenerateRecurringDto, UpdateFinanceEntryDto, UpdateRecurringTemplateDto } from './finance.dto.js';
+import { FinanceService } from './finance.service.js';
 
 @Controller('workspace/:workspaceId/finance')
 @UseGuards(JwtGaurd)

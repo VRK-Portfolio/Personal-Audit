@@ -1,10 +1,10 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { DataSource, EntityManager, In } from 'typeorm';
-import { Workspace } from '../workspace/entities/workspace.entity';
-import { workspaceBudgetGroups } from '../workspace/enum/budget-groups';
-import { FinanceEntry, financeKinds, RecurringApplication, RecurringTemplate } from './finance.entity';
-import { canAccess, requireAccess, workspaceAccess } from '../workspace/workspace-access';
-import type { CreateFinanceEntryDto, CreateRecurringTemplateDto, FinanceFieldsDto, UpdateFinanceEntryDto, UpdateRecurringTemplateDto } from './finance.dto';
+import { Workspace } from '../workspace/entities/workspace.entity.js';
+import { workspaceBudgetGroups } from '../workspace/enum/budget-groups.js';
+import { FinanceEntry, financeKinds, RecurringApplication, RecurringTemplate } from './finance.entity.js';
+import { canAccess, requireAccess, workspaceAccess } from '../workspace/workspace-access.js';
+import type { CreateFinanceEntryDto, CreateRecurringTemplateDto, FinanceFieldsDto, UpdateFinanceEntryDto, UpdateRecurringTemplateDto } from './finance.dto.js';
 
 @Injectable()
 export class FinanceService {

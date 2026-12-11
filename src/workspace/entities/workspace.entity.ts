@@ -1,8 +1,8 @@
 import { Column, CreateDateColumn, Entity, Index, JoinColumn, ManyToOne, PrimaryGeneratedColumn, UpdateDateColumn } from "typeorm";
-import { BudgetRule } from "../enum/workspace.enum";
-import { UserEntity } from "../../users/entity/users.entity";
+import { BudgetRule } from "../enum/workspace.enum.js";
+import { UserEntity } from "../../users/entity/users.entity.js";
 import type {Relation} from "typeorm";
-import type { CustomBudgetPercentages } from "../enum/budget-groups";
+import type { CustomBudgetPercentages } from "../enum/budget-groups.js";
 const decimalTransformer = {
   to: (value?: number | null): number | null => value ?? null,
   from: (value?: string | null): number | null =>

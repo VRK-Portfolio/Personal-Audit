@@ -1,14 +1,14 @@
 import { Module } from '@nestjs/common';
-import { AppController } from './app.controller';
-import { AppService } from './app.service';
+import { AppController } from './app.controller.js';
+import { AppService } from './app.service.js';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { UsersModule } from './users/users.module';
+import { UsersModule } from './users/users.module.js';
 import { JwtModule } from '@nestjs/jwt';
-import { AuthModule } from './auth/auth.module';
-import { WorkspaceModule } from './workspace/workspace.module';
-import { FinanceModule } from './finance/finance.module';
-import { databaseOptions } from './database/database.config';
+import { AuthModule } from './auth/auth.module.js';
+import { WorkspaceModule } from './workspace/workspace.module.js';
+import { FinanceModule } from './finance/finance.module.js';
+import { databaseOptions } from './database/database.config.js';
 
 @Module({
   imports: [

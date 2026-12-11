@@ -1,12 +1,12 @@
 import { Module } from "@nestjs/common";
 import { TypeOrmModule } from "@nestjs/typeorm";
-import { Workspace } from "./entities/workspace.entity";
-import { WorkspaceController } from "./workspace.controller";
-import { WorkspaceService } from "./workspace.service";
-import { JwtGaurd } from "../auth/gaurd/jwt.gaurd";
-import { WorkspaceMember } from "./entities/workspace-member.entity";
-import { WorkspaceMembersController } from "./workspace-members.controller";
-import { WorkspaceMembersService } from "./workspace-members.service";
+import { Workspace } from "./entities/workspace.entity.js";
+import { WorkspaceController } from "./workspace.controller.js";
+import { WorkspaceService } from "./workspace.service.js";
+import { JwtGaurd } from "../auth/gaurd/jwt.gaurd.js";
+import { WorkspaceMember } from "./entities/workspace-member.entity.js";
+import { WorkspaceMembersController } from "./workspace-members.controller.js";
+import { WorkspaceMembersService } from "./workspace-members.service.js";
 
 @Module({
     imports: [TypeOrmModule.forFeature([Workspace, WorkspaceMember])],

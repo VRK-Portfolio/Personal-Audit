@@ -1,6 +1,6 @@
 import { Transform, Type } from "class-transformer";
 import { IsBoolean, IsEnum, IsInt, IsISO4217CurrencyCode, IsNotEmpty, IsNumber, IsObject, IsOptional, IsString, IsUUID, Length, Max, Min, ValidateIf, ValidateNested } from "class-validator";
-import { BudgetRule } from "../enum/workspace.enum";
+import { BudgetRule } from "../enum/workspace.enum.js";
 import { PartialType } from "@nestjs/mapped-types";
 
 export class CustomBudgetPercentagesDto {

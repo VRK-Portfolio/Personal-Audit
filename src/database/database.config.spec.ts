@@ -1,5 +1,5 @@
 import { ConfigService } from '@nestjs/config';
-import { databaseOptions } from './database.config';
+import { databaseOptions } from './database.config.js';
 
 describe('Database environment configuration', () => {
     const config = (values: Record<string, unknown>) => new ConfigService(values, { skipProcessEnv: true });

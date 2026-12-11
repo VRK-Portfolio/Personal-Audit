@@ -1,8 +1,8 @@
 import { CanActivate, ExecutionContext, Injectable, UnauthorizedException } from "@nestjs/common";
 import { JwtService } from "@nestjs/jwt";
-import { TokenRevocationService } from "../revocation/token-revocation.service";
+import { TokenRevocationService } from "../revocation/token-revocation.service.js";
 
-import type { AuthenticatedUser } from "../../@types/authenticated-user";
+import type { AuthenticatedUser } from "../../@types/authenticated-user.js";
 
 @Injectable()
 export class JwtGaurd implements CanActivate {

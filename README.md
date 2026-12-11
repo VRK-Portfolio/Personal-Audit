@@ -34,9 +34,11 @@ $ npm install
 ## Compile and run the project
 
 The Nest CLI uses Rspack to bundle the application as ESM. TypeScript uses
-`moduleResolution: "bundler"`, so relative imports can omit extensions (for
-example, `import { User } from './entities/user.entity'`). Existing `.js`
-imports also work. Run through the Nest CLI rather than executing unbundled
+`moduleResolution: "bundler"`. Use `.js` extensions for relative imports (for
+example, `import { User } from './entities/user.entity.js'`): TypeScript resolves
+them to the source `.ts` files, while Vercel's native ESM runtime requires the
+emitted `.js` paths. Extensionless imports can pass the bundled local build but
+fail on Vercel with `ERR_MODULE_NOT_FOUND`. Run through the Nest CLI rather than executing unbundled
 TypeScript output directly; the bundle is written to `dist/main.js`.
 Type checking is enabled for builds and watch mode.
 

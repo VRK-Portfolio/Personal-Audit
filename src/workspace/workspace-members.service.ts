@@ -1,9 +1,9 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
-import { UserEntity } from '../users/entity/users.entity';
-import { WorkspaceMember } from './entities/workspace-member.entity';
-import type { AddWorkspaceMemberDto, MemberPermissionsDto } from './dto/workspace-member.dto';
-import { validatePermissions, workspaceAccess } from './workspace-access';
+import { UserEntity } from '../users/entity/users.entity.js';
+import { WorkspaceMember } from './entities/workspace-member.entity.js';
+import type { AddWorkspaceMemberDto, MemberPermissionsDto } from './dto/workspace-member.dto.js';
+import { validatePermissions, workspaceAccess } from './workspace-access.js';
 
 @Injectable()
 export class WorkspaceMembersService {

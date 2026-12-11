@@ -1,7 +1,7 @@
 import { Global, Module } from "@nestjs/common";
 import { TypeOrmModule } from "@nestjs/typeorm";
-import { RevokedToken } from "./revoked-token.entity";
-import { TokenRevocationService } from "./token-revocation.service";
+import { RevokedToken } from "./revoked-token.entity.js";
+import { TokenRevocationService } from "./token-revocation.service.js";
 
 @Global()
 @Module({

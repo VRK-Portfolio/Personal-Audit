@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import { BadRequestException, ValidationPipe } from '@nestjs/common';
-import { CreateFinanceEntryDto, CreateRecurringTemplateDto, GenerateRecurringDto, UpdateFinanceEntryDto, UpdateRecurringTemplateDto } from './finance.dto';
+import { CreateFinanceEntryDto, CreateRecurringTemplateDto, GenerateRecurringDto, UpdateFinanceEntryDto, UpdateRecurringTemplateDto } from './finance.dto.js';
 
 describe('Finance request contracts', () => {
     const pipe = new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true });

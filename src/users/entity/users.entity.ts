@@ -1,6 +1,6 @@
 import { Column, CreateDateColumn, Entity, OneToMany, PrimaryGeneratedColumn, UpdateDateColumn } from "typeorm";
 import type {Relation} from "typeorm";
-import { Workspace } from "../../workspace/entities/workspace.entity";
+import { Workspace } from "../../workspace/entities/workspace.entity.js";
 
 @Entity('users')
 export class UserEntity {

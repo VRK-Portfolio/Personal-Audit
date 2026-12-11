@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import { BadRequestException, ValidationPipe } from '@nestjs/common';
-import { CreateWorkspaceDto, UpdateWorkspaceDto } from './workspace.dto';
+import { CreateWorkspaceDto, UpdateWorkspaceDto } from './workspace.dto.js';
 
 describe('Workspace request validation', () => {
     const pipe = new ValidationPipe({

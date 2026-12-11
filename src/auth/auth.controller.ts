@@ -1,10 +1,10 @@
 import { Post, Body, Controller, Res, UseGuards, Req, HttpCode, HttpStatus, UnauthorizedException } from "@nestjs/common";
 import type { Response, Request } from "express";
-import { AuthService } from "./auth.service";
-import { LoginDto } from "./dto/login.dto";
-import { CreateUsersDto } from "../users/dto/users.dto";
-import { UsersService } from "../users/users.service";
-import { JwtGaurd } from "./gaurd/jwt.gaurd";
+import { AuthService } from "./auth.service.js";
+import { LoginDto } from "./dto/login.dto.js";
+import { CreateUsersDto } from "../users/dto/users.dto.js";
+import { UsersService } from "../users/users.service.js";
+import { JwtGaurd } from "./gaurd/jwt.gaurd.js";
 
 @Controller("auth")
 export class AuthController {

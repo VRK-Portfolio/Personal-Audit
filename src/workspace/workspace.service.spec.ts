@@ -2,9 +2,9 @@ import 'reflect-metadata';
 import { BadRequestException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { Workspace } from './entities/workspace.entity';
-import { WorkspaceService } from './workspace.service';
-import { BudgetRule } from './enum/workspace.enum';
+import { Workspace } from './entities/workspace.entity.js';
+import { WorkspaceService } from './workspace.service.js';
+import { BudgetRule } from './enum/workspace.enum.js';
 
 describe('Custom workspace rules', () => {
     const id = '550e8400-e29b-41d4-a716-446655440000';

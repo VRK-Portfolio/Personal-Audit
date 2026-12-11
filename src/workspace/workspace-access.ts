@@ -1,7 +1,7 @@
 import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
-import { Workspace } from './entities/workspace.entity';
-import { WorkspaceMember } from './entities/workspace-member.entity';
+import { Workspace } from './entities/workspace.entity.js';
+import { WorkspaceMember } from './entities/workspace-member.entity.js';
 
 export const accessModules = ['income', 'expense', 'savings', 'recurring', 'workspace'] as const;
 export type AccessModule = typeof accessModules[number];

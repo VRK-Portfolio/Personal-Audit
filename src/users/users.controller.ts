@@ -1,8 +1,8 @@
-import { UsersService } from "./users.service";
-import { UpdateUsersDto } from "./dto/users.dto";
+import { UsersService } from "./users.service.js";
+import { UpdateUsersDto } from "./dto/users.dto.js";
 import { Body, Controller, Patch, UseGuards, Req, Delete, Get } from "@nestjs/common";
-import { JwtGaurd } from "../auth/gaurd/jwt.gaurd";
-import type { AuthenticatedUser } from "../@types/authenticated-user";
+import { JwtGaurd } from "../auth/gaurd/jwt.gaurd.js";
+import type { AuthenticatedUser } from "../@types/authenticated-user.js";
 @Controller("users")
 export class UsersController {
     constructor(private readonly usersService: UsersService) {}

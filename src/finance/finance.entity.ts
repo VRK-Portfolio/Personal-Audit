@@ -1,6 +1,6 @@
 import { Column, Entity, Index, JoinColumn, ManyToOne, PrimaryGeneratedColumn } from 'typeorm';
 import type { Relation } from 'typeorm';
-import { Workspace } from '../workspace/entities/workspace.entity';
+import { Workspace } from '../workspace/entities/workspace.entity.js';
 
 export const financeKinds = ['income', 'expense', 'savings'] as const;
 export const budgetGroups = ['needs', 'wants', 'savings', 'debt'] as const;
