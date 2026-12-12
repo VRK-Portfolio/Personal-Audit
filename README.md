@@ -125,6 +125,11 @@ schema. Check with `SELECT to_regclass('public.users');` and
 `SHOW search_path;`. Retry registration after applying the schema; no code
 redeployment is needed for database-only schema changes.
 
+For an existing deployment reporting `relation "recurring_allotments" does not
+exist`, apply the recurring allotments and recurring template defaults scripts
+(steps 5 and 6 above). Both can be rerun safely. Do not rerun the initial finance
+schema script or enable production synchronization.
+
 Local development and tests use only `DB_HOST`, `DB_PORT` (defaults to 5432),
 `DB_USERNAME`, `DB_PASSWORD`, and `DB_NAME`, ignoring hosted URLs even if set. Missing
 local settings or invalid ports fail startup. Local synchronization retains
