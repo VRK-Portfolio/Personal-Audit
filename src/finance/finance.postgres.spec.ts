@@ -13,7 +13,7 @@ import { Workspace } from '../workspace/entities/workspace.entity.js';
 import { WorkspaceService } from '../workspace/workspace.service.js';
 import { WorkspaceController } from '../workspace/workspace.controller.js';
 import { BudgetRule } from '../workspace/enum/workspace.enum.js';
-import { FinanceEntry, RecurringApplication, RecurringTemplate } from './finance.entity.js';
+import { FinanceEntry, financeKinds, RecurringAllotment, RecurringApplication, RecurringTemplate } from './finance.entity.js';
 import { FinanceService } from './finance.service.js';
 import { FinanceController } from './finance.controller.js';
 import { JwtGaurd } from '../auth/gaurd/jwt.gaurd.js';
@@ -30,7 +30,7 @@ describe.runIf(!!process.env.FINANCE_TEST_DATABASE_URL)('Finance PostgreSQL pers
         type: 'postgres',
         url: process.env.FINANCE_TEST_DATABASE_URL,
         schema,
-        entities: [UserEntity, Workspace, WorkspaceMember, FinanceEntry, RecurringTemplate, RecurringApplication, RevokedToken],
+        entities: [UserEntity, Workspace, WorkspaceMember, FinanceEntry, RecurringTemplate, RecurringApplication, RecurringAllotment, RevokedToken],
     });
     const ownerId = randomUUID();
     const otherOwnerId = randomUUID();
@@ -59,6 +59,12 @@ describe.runIf(!!process.env.FINANCE_TEST_DATABASE_URL)('Finance PostgreSQL pers
             await runner.connect();
             await runner.query(`SET search_path TO "${schema}", public`);
             await runner.query(await readFile(new URL('../database/finance.sql', import.meta.url), 'utf8'));
+            const allotmentsSql = await readFile(new URL('../database/recurring-allotments.sql', import.meta.url), 'utf8');
+            await runner.query(allotmentsSql);
+            await runner.query(allotmentsSql);
+            const defaultsSql = await readFile(new URL('../database/recurring-template-defaults.sql', import.meta.url), 'utf8');
+            await runner.query(defaultsSql);
+            await runner.query(defaultsSql);
             const membersSql = await readFile(new URL('../database/workspace-members.sql', import.meta.url), 'utf8');
             await runner.query(membersSql);
             await runner.query(membersSql);
@@ -268,6 +274,217 @@ describe.runIf(!!process.env.FINANCE_TEST_DATABASE_URL)('Finance PostgreSQL pers
         expect(await finance.updateEntry(workspace.id, ownerId, created.id, { amount: 200 })).toMatchObject({ amount: 200 });
         await finance.deleteEntry(workspace.id, ownerId, created.id);
         expect(await freshService.entries(workspace.id, ownerId)).toEqual([]);
+    });
+
+    it('creates immutable cycle allotments through authenticated APIs without creating actual finance records', async () => {
+        const template = await finance.createTemplate(workspace.id, ownerId, { name: 'Recharge', kind: 'expense', amount: 2000, budgetGroup: 'needs', notes: '' });
+        await finance.createTemplate(workspace.id, ownerId, { name: 'Paused', kind: 'expense', amount: 100, budgetGroup: 'needs', isActive: false });
+        const url = `/workspace/${workspace.id}/finance/recurring/allotments`;
+        await request(app.getHttpServer()).get(url).expect(401);
+        await request(app.getHttpServer()).post(url).set('Cookie', cookie()).send({ cycleStart: '2026-12-01' }).expect(400);
+        await request(app.getHttpServer()).post(url).set('Cookie', cookie()).send({ cycleStart: '2026-02-30' }).expect(400);
+        const created = await request(app.getHttpServer()).post(url).set('Cookie', cookie()).send({ cycleStart: '2026-12-05' }).expect(201);
+        expect(created.body.data).toEqual([expect.objectContaining({ id: template.id, name: 'Recharge', allottedAmount: 2000, actualAmount: 0, cycleStart: '2026-12-05' })]);
+        expect(await db.getRepository(FinanceEntry).count()).toBe(0);
+        const results = await Promise.all([finance.createAllotments(workspace.id, ownerId, '2026-12-05'), finance.createAllotments(workspace.id, ownerId, '2026-12-05')]);
+        expect(results.every(rows => rows.length === 1)).toBe(true);
+        expect(await db.getRepository(RecurringAllotment).count()).toBe(1);
+        await finance.updateTemplate(workspace.id, ownerId, template.id, { name: 'Edited recharge', amount: 3000 });
+        expect(await finance.createAllotments(workspace.id, ownerId, '2026-12-05')).toMatchObject([{ name: 'Recharge', allottedAmount: 2000 }]);
+        expect(await finance.createAllotments(workspace.id, ownerId, '2027-01-05')).toMatchObject([{ name: 'Edited recharge', allottedAmount: 3000 }]);
+        await finance.deleteTemplate(workspace.id, ownerId, template.id);
+        const loaded = await request(app.getHttpServer()).get(`${url}?cycleStart=2026-12-05`).set('Cookie', cookie()).expect(200);
+        expect(loaded.body.data).toMatchObject([{ id: template.id, name: 'Recharge', allottedAmount: 2000 }]);
+        expect(await new FinanceService(db).allotments(workspace.id, ownerId)).toHaveLength(2);
+    });
+
+    it('persists template defaults and records future-cycle actuals without changing existing allotments or confirming them automatically', async () => {
+        const base = `/workspace/${workspace.id}/finance/recurring`;
+        const input = { name: 'Recharge', kind: 'expense', amount: 2000, budgetGroup: 'needs' };
+        const templates: RecurringTemplate[] = [];
+        for (const defaults of [
+            { defaultPaymentStatus: 'paid', defaultPartialAmount: 0 },
+            { defaultPaymentStatus: 'partial', defaultPartialAmount: 500.55 },
+            { defaultPaymentStatus: 'unpaid', defaultPartialAmount: 0 },
+        ]) {
+            const response = await request(app.getHttpServer()).post(base).set('Cookie', cookie()).send({ ...input, ...defaults }).expect(201);
+            expect(response.body.data).toMatchObject(defaults);
+            templates.push(response.body.data);
+        }
+        const [paid, partial, unpaid] = templates;
+        const december = await finance.createAllotments(workspace.id, ownerId, '2026-12-05');
+        expect(december.find(row => row.id === paid.id)).toMatchObject({ actualAmount: 2000, allottedAmount: 2000 });
+        expect(december.find(row => row.id === partial.id)).toMatchObject({ actualAmount: 500.55 });
+        expect(december.find(row => row.id === unpaid.id)).toMatchObject({ actualAmount: 0 });
+        expect(december.every(row => row.appliedAmount === undefined)).toBe(true);
+        const initialRecords = await finance.entries(workspace.id, ownerId);
+        expect(initialRecords).toHaveLength(2);
+        expect(initialRecords.find(row => row.recurringTemplateId === partial.id)).toMatchObject({ amount: 500.55, recurringStatus: 'partial' });
+        await finance.updateActual(workspace.id, ownerId, partial.id, { cycleStart: '2026-12-05', actualAmount: 100 });
+        await request(app.getHttpServer()).patch(`${base}/${paid.id}`).set('Cookie', cookie()).send({ amount: 3000 }).expect(200);
+        await request(app.getHttpServer()).patch(`${base}/${partial.id}`).set('Cookie', cookie()).send({ defaultPartialAmount: 600 }).expect(200);
+        const repeated = await finance.createAllotments(workspace.id, ownerId, '2026-12-05');
+        expect(repeated.find(row => row.id === paid.id)).toMatchObject({ actualAmount: 2000, allottedAmount: 2000 });
+        expect(repeated.find(row => row.id === partial.id)).toMatchObject({ actualAmount: 100 });
+        const january = await new FinanceService(db).createAllotments(workspace.id, ownerId, '2027-01-05');
+        expect(january.find(row => row.id === paid.id)).toMatchObject({ actualAmount: 3000, allottedAmount: 3000 });
+        expect(january.find(row => row.id === partial.id)).toMatchObject({ actualAmount: 600 });
+        expect(january.find(row => row.id === unpaid.id)).toMatchObject({ actualAmount: 0 });
+        expect((await finance.applyAllotments(workspace.id, ownerId, '2026-12-05')).count).toBe(1);
+        expect((await finance.applyAllotments(workspace.id, ownerId, '2026-12-05')).count).toBe(0);
+        expect((await finance.entries(workspace.id, ownerId)).map(row => row.amount).sort((a, b) => a - b)).toEqual([100, 600, 2000, 3000]);
+        await request(app.getHttpServer()).patch(`${base}/${partial.id}`).set('Cookie', cookie()).send({ defaultPaymentStatus: 'paid' }).expect(200);
+        const loaded = await new FinanceService(db).recurring(workspace.id, ownerId);
+        expect(loaded.templates.find(row => row.id === partial.id)).toMatchObject({ defaultPaymentStatus: 'paid', defaultPartialAmount: 0 });
+    });
+
+    it('rejects inconsistent partial defaults and amount reductions without overwriting saved templates', async () => {
+        const base = `/workspace/${workspace.id}/finance/recurring`;
+        const input = { name: 'Recharge', kind: 'expense', amount: 2000, budgetGroup: 'needs' };
+        for (const defaults of [
+            { defaultPaymentStatus: 'partial' },
+            { defaultPaymentStatus: 'partial', defaultPartialAmount: 0 },
+            { defaultPaymentStatus: 'partial', defaultPartialAmount: 2000 },
+            { defaultPaymentStatus: 'partial', defaultPartialAmount: 2001 },
+            { defaultPaymentStatus: 'paid', defaultPartialAmount: 500 },
+            { defaultPaymentStatus: 'unpaid', defaultPartialAmount: 500 },
+        ]) {
+            await request(app.getHttpServer()).post(base).set('Cookie', cookie()).send({ ...input, ...defaults }).expect(400);
+        }
+        expect(await db.getRepository(RecurringTemplate).count()).toBe(0);
+        const template = await finance.createTemplate(workspace.id, ownerId, { name: 'Recharge', kind: 'expense', budgetGroup: 'needs', amount: 2000, defaultPaymentStatus: 'partial', defaultPartialAmount: 500 });
+        await request(app.getHttpServer()).patch(`${base}/${template.id}`).set('Cookie', cookie()).send({ amount: 500 }).expect(400);
+        expect(await db.getRepository(RecurringTemplate).findOneByOrFail({ id: template.id })).toMatchObject({ amount: 2000, defaultPartialAmount: 500 });
+    });
+
+    it('records paid and partial actuals for 100 templates in one batch without doubling them on paid confirmation', async () => {
+        await Promise.all(Array.from({ length: 100 }, (_, index) => finance.createTemplate(workspace.id, ownerId, {
+            name: `Recurring ${index}`, kind: 'expense', amount: 2000, budgetGroup: 'needs',
+            defaultPaymentStatus: index % 3 === 0 ? 'paid' : index % 3 === 1 ? 'partial' : 'unpaid',
+            defaultPartialAmount: index % 3 === 1 ? 500 : 0,
+        })));
+        const base = `/workspace/${workspace.id}/finance/recurring/allotments`;
+        const cycleStart = '2026-12-05';
+        const response = await request(app.getHttpServer()).post(base).set('Cookie', cookie()).send({ cycleStart }).expect(201);
+        const rows: Awaited<ReturnType<FinanceService['allotments']>> = response.body.data;
+        expect(rows).toHaveLength(100);
+        expect(rows.filter(row => row.actualAmount === 2000)).toHaveLength(34);
+        expect(rows.filter(row => row.actualAmount === 500)).toHaveLength(33);
+        expect(rows.filter(row => row.actualAmount === 0)).toHaveLength(33);
+        const recorded = await finance.entries(workspace.id, ownerId);
+        expect(recorded).toHaveLength(67);
+        expect(recorded.reduce((sum, row) => sum + row.amount, 0)).toBe(84500);
+        const submitted = await request(app.getHttpServer()).post(`${base}/apply`).set('Cookie', cookie()).send({ cycleStart }).expect(201);
+        expect(submitted.body.data.count).toBe(34);
+        expect(await finance.entries(workspace.id, ownerId)).toEqual(recorded);
+        expect((await finance.createAllotments(workspace.id, ownerId, cycleStart))).toHaveLength(100);
+        expect((await finance.applyAllotments(workspace.id, ownerId, cycleStart)).count).toBe(0);
+    });
+
+    it('records partial statuses immediately and confirms only paid items without duplicating generated records', async () => {
+        const template = await finance.createTemplate(workspace.id, ownerId, { name: 'Recharge', kind: 'expense', amount: 2000, budgetGroup: 'needs', notes: '' });
+        const unpaid = await finance.createTemplate(workspace.id, ownerId, { name: 'Unpaid', kind: 'savings', amount: 500, budgetGroup: 'savings', notes: '' });
+        await finance.generate(workspace.id, ownerId, '2026-12-05');
+        await finance.createAllotments(workspace.id, ownerId, '2026-12-05');
+        const base = `/workspace/${workspace.id}/finance`;
+        const actualUrl = `${base}/recurring/allotments/${template.id}`;
+        const cycleStart = '2026-12-05';
+        await request(app.getHttpServer()).patch(actualUrl).set('Cookie', cookie()).send({ cycleStart, actualAmount: 500.55 }).expect(200);
+        expect(await finance.entries(workspace.id, ownerId)).toMatchObject([{ amount: 500.55, recurringStatus: 'partial', recurringAllottedAmount: 2000 }]);
+        await request(app.getHttpServer()).patch(actualUrl).set('Cookie', cookie()).send({ cycleStart, actualAmount: 2000.01 }).expect(400);
+        await request(app.getHttpServer()).patch(actualUrl).set('Cookie', cookie()).send({ cycleStart, actualAmount: 2000, appliedAmount: 2000 }).expect(400);
+        const zero = await request(app.getHttpServer()).post(`${base}/recurring/allotments/apply`).set('Cookie', cookie()).send({ cycleStart }).expect(201);
+        expect(zero.body.data.count).toBe(0);
+        await request(app.getHttpServer()).patch(actualUrl).set('Cookie', cookie()).send({ cycleStart, actualAmount: 2000 }).expect(200);
+        expect(await finance.entries(workspace.id, ownerId)).toMatchObject([{ amount: 2000, recurringStatus: 'paid' }]);
+        const results = await Promise.all([finance.applyAllotments(workspace.id, ownerId, cycleStart), finance.applyAllotments(workspace.id, ownerId, cycleStart)]);
+        expect(results.map(result => result.count).sort((a, b) => a - b)).toEqual([0, 1]);
+        expect(results[0].allotments.find(row => row.id === unpaid.id)?.appliedAmount).toBeUndefined();
+        const records = await request(app.getHttpServer()).get(`${base}/entries`).set('Cookie', cookie()).expect(200);
+        expect(records.body.data).toMatchObject([{ amount: 2000, kind: 'expense', isRecurringAllotment: true, recurringTemplateId: template.id, date: cycleStart }]);
+        expect(records.body.data).toHaveLength(1);
+        expect(await db.getRepository(FinanceEntry).count()).toBe(2);
+        const row = await db.getRepository(RecurringAllotment).findOneByOrFail({ workspaceId: workspace.id, templateId: template.id });
+        await request(app.getHttpServer()).patch(`${base}/entries/${row.id}`).set('Cookie', cookie()).send({ amount: 10 }).expect(404);
+        await request(app.getHttpServer()).patch(actualUrl).set('Cookie', cookie()).send({ cycleStart, actualAmount: 0 }).expect(200);
+        expect(await finance.entries(workspace.id, ownerId)).toEqual([]);
+        expect((await finance.applyAllotments(workspace.id, ownerId, cycleStart)).count).toBe(0);
+        expect((await finance.allotments(workspace.id, ownerId, cycleStart)).find(item => item.id === template.id)?.allottedAmount).toBe(2000);
+    });
+
+    it.each(financeKinds)('records %s actuals immediately across unpaid, partial, paid, and unpaid transitions', async kind => {
+        const template = await finance.createTemplate(workspace.id, ownerId, {
+            name: `${kind} recurring`, kind, amount: 2000, budgetGroup: kind === 'savings' ? 'savings' : 'needs',
+        });
+        const cycleStart = '2026-12-05';
+        await finance.createAllotments(workspace.id, ownerId, cycleStart);
+        const base = `/workspace/${workspace.id}/finance`;
+        const statusUrl = `${base}/recurring/allotments/${template.id}`;
+        expect(await finance.entries(workspace.id, ownerId)).toEqual([]);
+        for (const [actualAmount, recurringStatus] of [[500.55, 'partial'], [2000, 'paid']] as const) {
+            await request(app.getHttpServer()).patch(statusUrl).set('Cookie', cookie()).send({ cycleStart, actualAmount }).expect(200);
+            const records = await request(app.getHttpServer()).get(`${base}/entries`).set('Cookie', cookie()).expect(200);
+            expect(records.body.data).toHaveLength(1);
+            expect(records.body.data[0]).toMatchObject({
+                amount: actualAmount, kind, recurringStatus, recurringAllottedAmount: 2000,
+                isRecurringAllotment: true, recurringTemplateId: template.id, date: cycleStart,
+            });
+        }
+        const paidRecords = await finance.entries(workspace.id, ownerId);
+        await finance.applyAllotments(workspace.id, ownerId, cycleStart);
+        expect(await finance.entries(workspace.id, ownerId)).toEqual(paidRecords);
+        await request(app.getHttpServer()).patch(statusUrl).set('Cookie', cookie()).send({ cycleStart, actualAmount: 250 }).expect(200);
+        expect(await finance.entries(workspace.id, ownerId)).toMatchObject([{ amount: 250, recurringStatus: 'partial' }]);
+        await request(app.getHttpServer()).patch(statusUrl).set('Cookie', cookie()).send({ cycleStart, actualAmount: 0 }).expect(200);
+        expect(await finance.entries(workspace.id, ownerId)).toEqual([]);
+        expect((await finance.allotments(workspace.id, ownerId, cycleStart))[0].allottedAmount).toBe(2000);
+    });
+
+    it('shares recurring states by workspace, enforces recurring permissions, and exposes paid totals to finance-only viewers', async () => {
+        const template = await finance.createTemplate(workspace.id, ownerId, { name: 'Recharge', kind: 'expense', amount: 2000, budgetGroup: 'needs' });
+        await finance.createAllotments(workspace.id, ownerId, '2026-12-05');
+        const permissions = viewPermissions();
+        const members = new WorkspaceMembersService(db);
+        const member = await members.add(workspace.id, ownerId, { userId: otherOwnerId, permissions });
+        const url = `/workspace/${workspace.id}/finance/recurring/allotments`;
+        const cycleStart = '2026-12-05';
+        await request(app.getHttpServer()).get(url).set('Cookie', cookie(otherOwnerId)).expect(200);
+        await request(app.getHttpServer()).post(url).set('Cookie', cookie(otherOwnerId)).send({ cycleStart }).expect(403);
+        await request(app.getHttpServer()).patch(`${url}/${template.id}`).set('Cookie', cookie(otherOwnerId)).send({ cycleStart, actualAmount: 2000 }).expect(403);
+        await request(app.getHttpServer()).post(`${url}/apply`).set('Cookie', cookie(otherOwnerId)).send({ cycleStart }).expect(403);
+        permissions.recurring.edit = true;
+        await members.update(workspace.id, ownerId, member.id, { permissions });
+        await request(app.getHttpServer()).patch(`${url}/${template.id}`).set('Cookie', cookie(otherOwnerId)).send({ cycleStart, actualAmount: 2000 }).expect(200);
+        await request(app.getHttpServer()).post(`${url}/apply`).set('Cookie', cookie(otherOwnerId)).send({ cycleStart }).expect(201);
+        expect(await finance.allotments(workspace.id, ownerId, cycleStart)).toMatchObject([{ actualAmount: 2000, appliedAmount: 2000 }]);
+        permissions.recurring.view = false;
+        permissions.recurring.edit = false;
+        permissions.income.view = false;
+        permissions.savings.view = false;
+        await members.update(workspace.id, ownerId, member.id, { permissions });
+        await request(app.getHttpServer()).get(url).set('Cookie', cookie(otherOwnerId)).expect(403);
+        const records = await request(app.getHttpServer()).get(`/workspace/${workspace.id}/finance/entries`).set('Cookie', cookie(otherOwnerId)).expect(200);
+        expect(records.body.data).toMatchObject([{ kind: 'expense', amount: 2000, isRecurringAllotment: true }]);
+        await finance.updateActual(workspace.id, ownerId, template.id, { cycleStart, actualAmount: 500 });
+        const partialRecords = await request(app.getHttpServer()).get(`/workspace/${workspace.id}/finance/entries`).set('Cookie', cookie(otherOwnerId)).expect(200);
+        expect(partialRecords.body.data).toMatchObject([{ kind: 'expense', amount: 500, recurringStatus: 'partial', recurringAllottedAmount: 2000 }]);
+        await request(app.getHttpServer()).delete(`/workspace/${workspace.id}/members/${member.id}`).set('Cookie', cookie()).expect(200);
+        await request(app.getHttpServer()).get(url).set('Cookie', cookie(otherOwnerId)).expect(404);
+    });
+
+    it('isolates recurring allotment workspaces and atomically rejects invalid template groups', async () => {
+        const template = await finance.createTemplate(workspace.id, ownerId, { name: 'Recharge', kind: 'expense', amount: 2000, budgetGroup: 'needs' });
+        await finance.createAllotments(workspace.id, ownerId, '2026-12-05');
+        await expect(finance.allotments(workspace.id, otherOwnerId)).rejects.toBeInstanceOf(NotFoundException);
+        await expect(finance.createAllotments(workspace.id, otherOwnerId, '2026-12-05')).rejects.toBeInstanceOf(NotFoundException);
+        await expect(finance.updateActual(otherWorkspace.id, otherOwnerId, template.id, { cycleStart: '2026-12-05', actualAmount: 2000 })).rejects.toBeInstanceOf(NotFoundException);
+        await expect(finance.applyAllotments(workspace.id, otherOwnerId, '2026-12-05')).rejects.toBeInstanceOf(NotFoundException);
+        await finance.createTemplate(workspace.id, ownerId, { name: 'Debt', kind: 'expense', amount: 500, budgetGroup: 'debt' });
+        await db.getRepository(Workspace).update(workspace.id, { budgetRule: BudgetRule.RULE_70_20_10 });
+        await expect(finance.createAllotments(workspace.id, ownerId, '2027-01-05')).rejects.toBeInstanceOf(BadRequestException);
+        expect(await finance.allotments(workspace.id, ownerId, '2027-01-05')).toEqual([]);
+        await db.getRepository(Workspace).delete(workspace.id);
+        expect(await db.getRepository(RecurringAllotment).count()).toBe(0);
     });
 
     it('keeps savings separate and permits expenses over budget but not groups outside the rule', async () => {

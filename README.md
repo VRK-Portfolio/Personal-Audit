@@ -106,6 +106,8 @@ these scripts against the `public` schema in order:
 2. [Custom budget rules](src/database/custom-budget-rules.sql).
 3. [Workspace members](src/database/workspace-members.sql).
 4. [Finance schema](src/database/finance.sql).
+5. [Recurring allotments](src/database/recurring-allotments.sql).
+6. [Recurring template defaults](src/database/recurring-template-defaults.sql).
 
 Alternatively, apply them using the non-pooling database connection. Verify
 the project matches the backend's configured connection before executing SQL.
@@ -234,6 +236,72 @@ from 1 through 28; `havingLiabilities` is a JSON boolean.
 All routes below require the `accessToken` cookie and workspace ownership or
 membership with the appropriate module permission. Responses use `{ success, message, data }`.
 The base path is `/workspace/:workspaceId/finance`.
+
+### Recurring allotments and paid submissions
+
+Apply `src/database/recurring-allotments.sql` after the existing finance schema
+and then `src/database/recurring-template-defaults.sql` before deploying this API.
+The additive migrations are safe to rerun and leave existing template definitions
+and finance entry amounts unchanged. Development synchronization also creates
+the table and template default columns.
+
+Template creation and updates accept `defaultPaymentStatus` (`unpaid`, `partial`,
+or `paid`) and `defaultPartialAmount`. New and migrated templates default to
+`unpaid` and zero; omitted update fields preserve the saved configuration.
+Partial defaults require a positive amount below the template maximum with
+at most two decimal places. Non-partial defaults use a zero partial amount.
+Changing a partial default to paid or unpaid clears its old partial amount when
+no replacement is provided. Lowering the template maximum below a saved partial
+amount is rejected rather than silently changing the status.
+
+Creating allotments initializes every missing active template together: paid
+uses its current maximum, partial its configured amount, and unpaid zero.
+These defaults apply to every newly created cycle, not existing snapshots or
+overridden statuses. Positive actuals appear in finance records immediately.
+`appliedAmount` remains unset until optional paid-only batch confirmation; it
+does not control whether an actual is included in totals.
+
+| Method | Path | Contract / permission |
+| --- | --- | --- |
+| GET | `/recurring/allotments` | Optional valid date-only `cycleStart`; Recurring View |
+| POST | `/recurring/allotments` | `{ cycleStart }`; Recurring Add |
+| PATCH | `/recurring/allotments/:templateId` | `{ cycleStart, actualAmount }`; Recurring Edit |
+| POST | `/recurring/allotments/apply` | `{ cycleStart }`; Recurring Edit |
+
+Reads and creation return snapshots with `id` (the template ID), `name`, `kind`,
+`budgetGroup`, `notes`, `allottedAmount`, `actualAmount`, optional `appliedAmount`,
+and `cycleStart`. Actual updates return the updated cycle. Apply returns
+`{ allotments, count }`, where count includes only newly confirmed fully paid items.
+Creation reads active templates from the database, requires the current workspace
+cycle's first day, and preserves existing snapshots and actuals. Editing,
+pausing, or deleting a template does not change historical allotments.
+Allotments are shared by workspace; authentication and membership determine
+access, not a submitted account ID. Amounts are nonnegative with at most two
+decimal places and cannot exceed the snapshot maximum. Client-owned snapshot or
+applied fields are rejected.
+
+Status updates immediately change the canonical financial actual. Apply selects
+only fully paid items for confirmation, never partial or unpaid items, and leaves
+already-confirmed amounts alone. Confirmation does not add or remove records.
+Workspace row locks and a unique workspace/template/cycle constraint serialize
+concurrent writes. Snapshots remain independent of template deletion, and deleting
+a workspace cascades its allotments.
+
+`GET /entries` is the canonical finance view: ordinary entries plus positive
+recurring actuals (paid or partial), dated at the cycle's first day. Actuals count
+immediately, independent of `appliedAmount`. Matching legacy generated entries
+are excluded, not deleted, so amounts cannot count twice. Recurring records
+carry `isRecurringAllotment: true`, `recurringStatus` (`paid` or `partial`), and
+`recurringAllottedAmount`. They must be edited through recurring status endpoints,
+not ordinary entry CRUD. Finance-only viewers receive their permitted actuals
+and status without needing Recurring View. Changing to partial replaces the
+recorded amount; changing to unpaid removes it from records and totals. Planned
+maximums and remaining balances are not counted as actuals.
+The legacy `/recurring/generate` route remains for compatibility; the frontend
+uses the new allotment/status/apply endpoints.
+
+Previous frontend browser-only data is not automatically imported into shared
+workspace records.
 
 | Method | Path | Purpose |
 | --- | --- | --- |

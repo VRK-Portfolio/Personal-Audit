@@ -2,9 +2,9 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { DataSource, EntityManager, In } from 'typeorm';
 import { Workspace } from '../workspace/entities/workspace.entity.js';
 import { workspaceBudgetGroups } from '../workspace/enum/budget-groups.js';
-import { FinanceEntry, financeKinds, RecurringApplication, RecurringTemplate } from './finance.entity.js';
+import { FinanceEntry, financeKinds, RecurringAllotment, RecurringApplication, RecurringTemplate } from './finance.entity.js';
 import { canAccess, requireAccess, workspaceAccess } from '../workspace/workspace-access.js';
-import type { CreateFinanceEntryDto, CreateRecurringTemplateDto, FinanceFieldsDto, UpdateFinanceEntryDto, UpdateRecurringTemplateDto } from './finance.dto.js';
+import type { CreateFinanceEntryDto, CreateRecurringTemplateDto, FinanceFieldsDto, UpdateFinanceEntryDto, UpdateRecurringActualDto, UpdateRecurringTemplateDto } from './finance.dto.js';
 
 @Injectable()
 export class FinanceService {
@@ -28,7 +28,22 @@ export class FinanceService {
         const { access } = await this.workspace(manager, workspaceId, ownerId);
         const kinds = financeKinds.filter((kind) => canAccess(access, kind, 'view'));
         if (!kinds.length) return [];
-        return manager.find(FinanceEntry, { where: { workspaceId, kind: In(kinds) }, order: { date: 'DESC', id: 'ASC' } });
+        const [entries, allotments] = await Promise.all([
+            manager.find(FinanceEntry, { where: { workspaceId, kind: In(kinds) } }),
+            manager.find(RecurringAllotment, { where: { workspaceId } }),
+        ]);
+        const overridden = new Set(allotments.map(row => `${row.templateId}:${row.cycleStart}`));
+        return [
+            ...entries.filter(entry => !overridden.has(`${entry.recurringTemplateId}:${entry.recurringCycleStart}`)),
+            ...allotments.filter(row => kinds.includes(row.kind) && row.actualAmount > 0).map(row => ({
+                id: row.id, workspaceId, name: row.name, kind: row.kind, amount: row.actualAmount,
+                budgetGroup: row.budgetGroup, notes: row.notes, date: row.cycleStart,
+                recurringTemplateId: row.templateId, recurringCycleStart: row.cycleStart,
+                isRecurringAllotment: true as const,
+                recurringStatus: row.actualAmount === row.amount ? 'paid' as const : 'partial' as const,
+                recurringAllottedAmount: row.amount,
+            })),
+        ].sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id));
     }
 
     async createEntry(workspaceId: string, ownerId: string, dto: CreateFinanceEntryDto) {
@@ -88,6 +103,7 @@ export class FinanceService {
             this.validateGroup(workspace, dto);
             const template = manager.create(RecurringTemplate, dto);
             template.workspaceId = workspaceId;
+            this.setTemplateDefaults(template, dto);
             return manager.save(RecurringTemplate, template);
         });
     }
@@ -99,6 +115,7 @@ export class FinanceService {
             const template = await manager.findOneBy(RecurringTemplate, { id, workspaceId });
             if (!template) throw new NotFoundException('Recurring item not found');
             manager.merge(RecurringTemplate, template, dto);
+            this.setTemplateDefaults(template, dto);
             // Invalid old groups can still be paused after a workspace rule change.
             if (template.isActive) this.validateGroup(workspace, template);
             return manager.save(RecurringTemplate, template);
@@ -112,6 +129,93 @@ export class FinanceService {
             const result = await manager.delete(RecurringTemplate, { id, workspaceId });
             if (!result.affected) throw new NotFoundException('Recurring item not found');
             return { id };
+        });
+    }
+
+    private setTemplateDefaults(template: RecurringTemplate, dto: UpdateRecurringTemplateDto) {
+        const status = dto.defaultPaymentStatus ?? template.defaultPaymentStatus ?? 'unpaid';
+        const partialAmount = dto.defaultPartialAmount ?? (status === 'partial' ? template.defaultPartialAmount ?? 0 : 0);
+        if (status === 'partial' && (partialAmount <= 0 || partialAmount >= template.amount)) {
+            throw new BadRequestException('Default partial amount must be greater than zero and below the allotted maximum');
+        }
+        if (status !== 'partial' && partialAmount !== 0) {
+            throw new BadRequestException('A default partial amount is only allowed for partial status');
+        }
+        template.defaultPaymentStatus = status;
+        template.defaultPartialAmount = partialAmount;
+    }
+
+    private allotmentView(row: RecurringAllotment) {
+        return {
+            id: row.templateId, name: row.name, kind: row.kind, budgetGroup: row.budgetGroup,
+            notes: row.notes, allottedAmount: row.amount, actualAmount: row.actualAmount,
+            appliedAmount: row.appliedAmount ?? undefined, cycleStart: row.cycleStart,
+        };
+    }
+
+    async allotments(workspaceId: string, userId: string, cycleStart?: string) {
+        const manager = this.dataSource.manager;
+        const { access } = await this.workspace(manager, workspaceId, userId);
+        requireAccess(access, 'recurring', 'view');
+        const rows = await manager.find(RecurringAllotment, {
+            where: { workspaceId, ...(cycleStart ? { cycleStart } : {}) },
+            order: { cycleStart: 'DESC', name: 'ASC', id: 'ASC' },
+        });
+        return rows.map(row => this.allotmentView(row));
+    }
+
+    async createAllotments(workspaceId: string, userId: string, cycleStart: string) {
+        return this.dataSource.transaction(async manager => {
+            const { workspace, access } = await this.workspace(manager, workspaceId, userId, true);
+            requireAccess(access, 'recurring', 'add');
+            if (Number(cycleStart.slice(8, 10)) !== workspace.cycleStartDate) {
+                throw new BadRequestException('Allotment date must be the first day of a workspace cycle');
+            }
+            const [templates, rows] = await Promise.all([
+                manager.find(RecurringTemplate, { where: { workspaceId, isActive: true }, order: { name: 'ASC', id: 'ASC' } }),
+                manager.find(RecurringAllotment, { where: { workspaceId, cycleStart } }),
+            ]);
+            const existing = new Set(rows.map(row => row.templateId));
+            const pending = templates.filter(template => !existing.has(template.id));
+            for (const template of pending) this.validateGroup(workspace, template);
+            for (const template of pending) {
+                const { name, kind, amount, budgetGroup, notes } = template;
+                rows.push(await manager.save(RecurringAllotment, manager.create(RecurringAllotment, {
+                    workspaceId, templateId: template.id, cycleStart, name, kind, amount, budgetGroup, notes,
+                    actualAmount: template.defaultPaymentStatus === 'paid' ? amount
+                        : template.defaultPaymentStatus === 'partial' ? template.defaultPartialAmount : 0,
+                    appliedAmount: null,
+                })));
+            }
+            return rows.map(row => this.allotmentView(row));
+        });
+    }
+
+    async updateActual(workspaceId: string, userId: string, templateId: string, dto: UpdateRecurringActualDto) {
+        return this.dataSource.transaction(async manager => {
+            const { access } = await this.workspace(manager, workspaceId, userId, true);
+            requireAccess(access, 'recurring', 'edit');
+            const row = await manager.findOneBy(RecurringAllotment, { workspaceId, templateId, cycleStart: dto.cycleStart });
+            if (!row) throw new NotFoundException('Recurring allotment not found');
+            if (dto.actualAmount > row.amount) throw new BadRequestException('Actual amount cannot exceed the allotted maximum');
+            row.actualAmount = dto.actualAmount;
+            await manager.save(RecurringAllotment, row);
+            const rows = await manager.find(RecurringAllotment, { where: { workspaceId, cycleStart: dto.cycleStart } });
+            return rows.map(item => this.allotmentView(item));
+        });
+    }
+
+    async applyAllotments(workspaceId: string, userId: string, cycleStart: string) {
+        return this.dataSource.transaction(async manager => {
+            const { access } = await this.workspace(manager, workspaceId, userId, true);
+            requireAccess(access, 'recurring', 'edit');
+            const rows = await manager.find(RecurringAllotment, { where: { workspaceId, cycleStart } });
+            const eligible = rows.filter(row => row.actualAmount === row.amount && row.appliedAmount !== row.actualAmount);
+            for (const row of eligible) {
+                row.appliedAmount = row.actualAmount;
+                await manager.save(RecurringAllotment, row);
+            }
+            return { allotments: rows.map(row => this.allotmentView(row)), count: eligible.length };
         });
     }
 

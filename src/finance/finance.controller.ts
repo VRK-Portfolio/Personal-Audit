@@ -1,8 +1,8 @@
-import { Body, Controller, Delete, Get, Inject, Param, ParseUUIDPipe, Patch, Post, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Inject, Param, ParseUUIDPipe, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { JwtGaurd } from '../auth/gaurd/jwt.gaurd.js';
 import type { AuthenticatedUser } from '../@types/authenticated-user.js';
 import { successResponse } from '../common/response/api-response.js';
-import { CreateFinanceEntryDto, CreateRecurringTemplateDto, GenerateRecurringDto, UpdateFinanceEntryDto, UpdateRecurringTemplateDto } from './finance.dto.js';
+import { CreateFinanceEntryDto, CreateRecurringTemplateDto, GenerateRecurringDto, RecurringAllotmentsQueryDto, RecurringCycleDto, UpdateFinanceEntryDto, UpdateRecurringActualDto, UpdateRecurringTemplateDto } from './finance.dto.js';
 import { FinanceService } from './finance.service.js';
 
 @Controller('workspace/:workspaceId/finance')
@@ -53,5 +53,25 @@ export class FinanceController {
     @Post('recurring/generate')
     async generate(@Param('workspaceId', ParseUUIDPipe) workspaceId: string, @Req() req: AuthenticatedUser, @Body() dto: GenerateRecurringDto) {
         return successResponse(await this.finance.generate(workspaceId, req.userId, dto.cycleStart), 'Recurring entries generated successfully');
+    }
+
+    @Get('recurring/allotments')
+    async allotments(@Param('workspaceId', ParseUUIDPipe) workspaceId: string, @Req() req: AuthenticatedUser, @Query() query: RecurringAllotmentsQueryDto) {
+        return successResponse(await this.finance.allotments(workspaceId, req.userId, query.cycleStart), 'Recurring allotments retrieved successfully');
+    }
+
+    @Post('recurring/allotments')
+    async createAllotments(@Param('workspaceId', ParseUUIDPipe) workspaceId: string, @Req() req: AuthenticatedUser, @Body() dto: RecurringCycleDto) {
+        return successResponse(await this.finance.createAllotments(workspaceId, req.userId, dto.cycleStart), 'Recurring allotments created successfully');
+    }
+
+    @Patch('recurring/allotments/:templateId')
+    async updateActual(@Param('workspaceId', ParseUUIDPipe) workspaceId: string, @Param('templateId', ParseUUIDPipe) templateId: string, @Req() req: AuthenticatedUser, @Body() dto: UpdateRecurringActualDto) {
+        return successResponse(await this.finance.updateActual(workspaceId, req.userId, templateId, dto), 'Recurring status updated successfully');
+    }
+
+    @Post('recurring/allotments/apply')
+    async applyAllotments(@Param('workspaceId', ParseUUIDPipe) workspaceId: string, @Req() req: AuthenticatedUser, @Body() dto: RecurringCycleDto) {
+        return successResponse(await this.finance.applyAllotments(workspaceId, req.userId, dto.cycleStart), 'Paid recurring amounts updated successfully');
     }
 }

@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import { BadRequestException, ValidationPipe } from '@nestjs/common';
-import { CreateFinanceEntryDto, CreateRecurringTemplateDto, GenerateRecurringDto, UpdateFinanceEntryDto, UpdateRecurringTemplateDto } from './finance.dto.js';
+import { CreateFinanceEntryDto, CreateRecurringTemplateDto, GenerateRecurringDto, RecurringAllotmentsQueryDto, UpdateFinanceEntryDto, UpdateRecurringActualDto, UpdateRecurringTemplateDto } from './finance.dto.js';
 
 describe('Finance request contracts', () => {
     const pipe = new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true });
@@ -37,5 +37,35 @@ describe('Finance request contracts', () => {
         await expect(pipe.transform({
             name: 'SIP', kind: 'savings', amount: 1000, budgetGroup: 'savings',
         }, { type: 'body', metatype: CreateRecurringTemplateDto })).resolves.toMatchObject({ name: 'SIP', kind: 'savings' });
+    });
+
+    it('validates actual status amounts and forbids client-owned snapshots or applied amounts', async () => {
+        const input = { cycleStart: '2026-12-05', actualAmount: '500.55' };
+        await expect(pipe.transform(input, { type: 'body', metatype: UpdateRecurringActualDto })).resolves.toMatchObject({ actualAmount: 500.55 });
+        await expect(pipe.transform({ ...input, actualAmount: 0 }, { type: 'body', metatype: UpdateRecurringActualDto })).resolves.toMatchObject({ actualAmount: 0 });
+        for (const actualAmount of [-1, 0.001, null, true, '', 'NaN']) {
+            await expect(pipe.transform({ ...input, actualAmount }, { type: 'body', metatype: UpdateRecurringActualDto })).rejects.toBeInstanceOf(BadRequestException);
+        }
+        for (const extra of [{ appliedAmount: 500 }, { allottedAmount: 500 }, { workspaceId: 'other' }, { kind: 'income' }]) {
+            await expect(pipe.transform({ ...input, ...extra }, { type: 'body', metatype: UpdateRecurringActualDto })).rejects.toBeInstanceOf(BadRequestException);
+        }
+        await expect(pipe.transform({}, { type: 'query', metatype: RecurringAllotmentsQueryDto })).resolves.toBeInstanceOf(RecurringAllotmentsQueryDto);
+        await expect(pipe.transform({ cycleStart: '2026-02-30' }, { type: 'query', metatype: RecurringAllotmentsQueryDto })).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('validates recurring default status and precise partial amounts without resetting omitted update fields', async () => {
+        await expect(pipe.transform({
+            name: 'Recharge', kind: 'expense', amount: 2000, budgetGroup: 'needs',
+            defaultPaymentStatus: 'partial', defaultPartialAmount: '500.55',
+        }, { type: 'body', metatype: CreateRecurringTemplateDto })).resolves.toMatchObject({ defaultPaymentStatus: 'partial', defaultPartialAmount: 500.55 });
+        await expect(pipe.transform({ amount: 2500 }, { type: 'body', metatype: UpdateRecurringTemplateDto })).resolves.not.toHaveProperty('defaultPaymentStatus');
+        for (const fields of [
+            { defaultPaymentStatus: null }, { defaultPaymentStatus: 'unknown' },
+            { defaultPartialAmount: null }, { defaultPartialAmount: -1 },
+            { defaultPartialAmount: true }, { defaultPartialAmount: '' },
+            { defaultPartialAmount: 0.001 },
+        ]) {
+            await expect(pipe.transform(fields, { type: 'body', metatype: UpdateRecurringTemplateDto })).rejects.toBeInstanceOf(BadRequestException);
+        }
     });
 });
