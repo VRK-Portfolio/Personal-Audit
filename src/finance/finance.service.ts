@@ -40,7 +40,7 @@ export class FinanceService {
                 budgetGroup: row.budgetGroup, notes: row.notes, date: row.cycleStart,
                 recurringTemplateId: row.templateId, recurringCycleStart: row.cycleStart,
                 isRecurringAllotment: true as const,
-                recurringStatus: row.actualAmount === row.amount ? 'paid' as const : 'partial' as const,
+                recurringStatus: row.actualAmount >= row.amount ? 'paid' as const : 'partial' as const,
                 recurringAllottedAmount: row.amount,
             })),
         ].sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id));
@@ -197,7 +197,6 @@ export class FinanceService {
             requireAccess(access, 'recurring', 'edit');
             const row = await manager.findOneBy(RecurringAllotment, { workspaceId, templateId, cycleStart: dto.cycleStart });
             if (!row) throw new NotFoundException('Recurring allotment not found');
-            if (dto.actualAmount > row.amount) throw new BadRequestException('Actual amount cannot exceed the allotted maximum');
             row.actualAmount = dto.actualAmount;
             await manager.save(RecurringAllotment, row);
             const rows = await manager.find(RecurringAllotment, { where: { workspaceId, cycleStart: dto.cycleStart } });
@@ -210,7 +209,7 @@ export class FinanceService {
             const { access } = await this.workspace(manager, workspaceId, userId, true);
             requireAccess(access, 'recurring', 'edit');
             const rows = await manager.find(RecurringAllotment, { where: { workspaceId, cycleStart } });
-            const eligible = rows.filter(row => row.actualAmount === row.amount && row.appliedAmount !== row.actualAmount);
+            const eligible = rows.filter(row => row.actualAmount >= row.amount && row.appliedAmount !== row.actualAmount);
             for (const row of eligible) {
                 row.appliedAmount = row.actualAmount;
                 await manager.save(RecurringAllotment, row);

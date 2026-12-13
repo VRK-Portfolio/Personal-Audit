@@ -250,6 +250,11 @@ The additive migrations are safe to rerun and leave existing template definition
 and finance entry amounts unchanged. Development synchronization also creates
 the table and template default columns.
 
+For existing deployments, rerun `src/database/recurring-allotments.sql` before
+deploying this update. It replaces the old actual/applied maximum constraints
+with nonnegative checks without changing stored amounts. Do not rerun the
+initial finance schema or enable production synchronization.
+
 Template creation and updates accept `defaultPaymentStatus` (`unpaid`, `partial`,
 or `paid`) and `defaultPartialAmount`. New and migrated templates default to
 `unpaid` and zero; omitted update fields preserve the saved configuration.
@@ -282,11 +287,12 @@ cycle's first day, and preserves existing snapshots and actuals. Editing,
 pausing, or deleting a template does not change historical allotments.
 Allotments are shared by workspace; authentication and membership determine
 access, not a submitted account ID. Amounts are nonnegative with at most two
-decimal places and cannot exceed the snapshot maximum. Client-owned snapshot or
+decimal places. Actuals above the snapshot maximum are retained in full and
+classified as paid; the allotted maximum remains unchanged. Client-owned snapshot or
 applied fields are rejected.
 
 Status updates immediately change the canonical financial actual. Apply selects
-only fully paid items for confirmation, never partial or unpaid items, and leaves
+only fully paid items (actuals at or above the allotment) for confirmation, never partial or unpaid items, and leaves
 already-confirmed amounts alone. Confirmation does not add or remove records.
 Workspace row locks and a unique workspace/template/cycle constraint serialize
 concurrent writes. Snapshots remain independent of template deletion, and deleting

@@ -61,6 +61,12 @@ describe.runIf(!!process.env.FINANCE_TEST_DATABASE_URL)('Finance PostgreSQL pers
             await runner.query(await readFile(new URL('../database/finance.sql', import.meta.url), 'utf8'));
             const allotmentsSql = await readFile(new URL('../database/recurring-allotments.sql', import.meta.url), 'utf8');
             await runner.query(allotmentsSql);
+            await runner.query(`ALTER TABLE recurring_allotments
+                DROP CONSTRAINT "recurring_allotments_actualAmount_check",
+                DROP CONSTRAINT "recurring_allotments_appliedAmount_check",
+                ADD CONSTRAINT "recurring_allotments_actualAmount_check" CHECK ("actualAmount" >= 0 AND "actualAmount" <= amount),
+                ADD CONSTRAINT "recurring_allotments_appliedAmount_check" CHECK ("appliedAmount" >= 0 AND "appliedAmount" <= amount)`);
+            await runner.query(allotmentsSql);
             await runner.query(allotmentsSql);
             const defaultsSql = await readFile(new URL('../database/recurring-template-defaults.sql', import.meta.url), 'utf8');
             await runner.query(defaultsSql);
@@ -391,7 +397,6 @@ describe.runIf(!!process.env.FINANCE_TEST_DATABASE_URL)('Finance PostgreSQL pers
         const cycleStart = '2026-12-05';
         await request(app.getHttpServer()).patch(actualUrl).set('Cookie', cookie()).send({ cycleStart, actualAmount: 500.55 }).expect(200);
         expect(await finance.entries(workspace.id, ownerId)).toMatchObject([{ amount: 500.55, recurringStatus: 'partial', recurringAllottedAmount: 2000 }]);
-        await request(app.getHttpServer()).patch(actualUrl).set('Cookie', cookie()).send({ cycleStart, actualAmount: 2000.01 }).expect(400);
         await request(app.getHttpServer()).patch(actualUrl).set('Cookie', cookie()).send({ cycleStart, actualAmount: 2000, appliedAmount: 2000 }).expect(400);
         const zero = await request(app.getHttpServer()).post(`${base}/recurring/allotments/apply`).set('Cookie', cookie()).send({ cycleStart }).expect(201);
         expect(zero.body.data.count).toBe(0);
@@ -412,7 +417,7 @@ describe.runIf(!!process.env.FINANCE_TEST_DATABASE_URL)('Finance PostgreSQL pers
         expect((await finance.allotments(workspace.id, ownerId, cycleStart)).find(item => item.id === template.id)?.allottedAmount).toBe(2000);
     });
 
-    it.each(financeKinds)('records %s actuals immediately across unpaid, partial, paid, and unpaid transitions', async kind => {
+    it.each(financeKinds)('records %s actuals immediately across unpaid, partial, paid, excess, and unpaid transitions', async kind => {
         const template = await finance.createTemplate(workspace.id, ownerId, {
             name: `${kind} recurring`, kind, amount: 2000, budgetGroup: kind === 'savings' ? 'savings' : 'needs',
         });
@@ -421,7 +426,7 @@ describe.runIf(!!process.env.FINANCE_TEST_DATABASE_URL)('Finance PostgreSQL pers
         const base = `/workspace/${workspace.id}/finance`;
         const statusUrl = `${base}/recurring/allotments/${template.id}`;
         expect(await finance.entries(workspace.id, ownerId)).toEqual([]);
-        for (const [actualAmount, recurringStatus] of [[500.55, 'partial'], [2000, 'paid']] as const) {
+        for (const [actualAmount, recurringStatus] of [[500.55, 'partial'], [2000, 'paid'], [2000.01, 'paid'], [2500.55, 'paid']] as const) {
             await request(app.getHttpServer()).patch(statusUrl).set('Cookie', cookie()).send({ cycleStart, actualAmount }).expect(200);
             const records = await request(app.getHttpServer()).get(`${base}/entries`).set('Cookie', cookie()).expect(200);
             expect(records.body.data).toHaveLength(1);
@@ -430,9 +435,16 @@ describe.runIf(!!process.env.FINANCE_TEST_DATABASE_URL)('Finance PostgreSQL pers
                 isRecurringAllotment: true, recurringTemplateId: template.id, date: cycleStart,
             });
         }
+        const loaded = await new FinanceService(db).allotments(workspace.id, ownerId, cycleStart);
+        expect(loaded).toMatchObject([{ actualAmount: 2500.55, allottedAmount: 2000 }]);
         const paidRecords = await finance.entries(workspace.id, ownerId);
-        await finance.applyAllotments(workspace.id, ownerId, cycleStart);
+        const confirmed = await finance.applyAllotments(workspace.id, ownerId, cycleStart);
+        expect(confirmed.count).toBe(1);
+        expect(confirmed.allotments).toMatchObject([{ actualAmount: 2500.55, appliedAmount: 2500.55, allottedAmount: 2000 }]);
+        expect((await finance.applyAllotments(workspace.id, ownerId, cycleStart)).count).toBe(0);
         expect(await finance.entries(workspace.id, ownerId)).toEqual(paidRecords);
+        await expect(db.getRepository(RecurringAllotment).update({ workspaceId: workspace.id, templateId: template.id }, { actualAmount: -1 })).rejects.toMatchObject({ driverError: { code: '23514' } });
+        await expect(db.getRepository(RecurringAllotment).update({ workspaceId: workspace.id, templateId: template.id }, { appliedAmount: -1 })).rejects.toMatchObject({ driverError: { code: '23514' } });
         await request(app.getHttpServer()).patch(statusUrl).set('Cookie', cookie()).send({ cycleStart, actualAmount: 250 }).expect(200);
         expect(await finance.entries(workspace.id, ownerId)).toMatchObject([{ amount: 250, recurringStatus: 'partial' }]);
         await request(app.getHttpServer()).patch(statusUrl).set('Cookie', cookie()).send({ cycleStart, actualAmount: 0 }).expect(200);
