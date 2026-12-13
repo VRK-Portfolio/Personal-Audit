@@ -244,6 +244,30 @@ The base path is `/workspace/:workspaceId/finance`.
 
 ### Recurring allotments and paid submissions
 
+`GET /balance?start=YYYY-MM-DD&end=YYYY-MM-DD` returns `start`, `end`,
+`openingBalance`, `income`, `expenses`, `savings`, `netMovement`, and `closingBalance`.
+Both dates are required and start must not exceed end. View access to all three
+finance modules is required; partial-access members cannot retrieve combined balances.
+Opening balance is all earlier recorded income minus expenses and savings.
+Closing balance is opening plus net movement within the inclusive selected dates.
+Positive and negative balances automatically carry across workspace cycles,
+including empty months and year boundaries. Calculations use canonical records
+and cents, exclude linked generated duplicates, and never create carry-forward
+transactions. Backdated saves, edits, and deletions recalculate later balances.
+Monthly income targets and bank balances are not part of this calculation.
+No new database migration or scheduled rollover job is required for carry-forward.
+
+`GET /recurring/history?cycleStart=YYYY-MM-DD` requires Recurring View and returns
+per-template `id`, `name`, `kind`, `currentActual`, `totalActual`, `totalAllotted`,
+`priorOutstanding`, and `outstandingCycles` (earlier snapshots with `remaining`).
+Totals include saved cycles through the selected cycle, never future cycles.
+Outstanding is summed independently per earlier cycle, so overpayment in another
+cycle does not erase an unpaid plan. Earlier unpaid/partial snapshots remain
+visible even after template deletion or before new allotments exist. Settle them
+through the original cycle's status endpoint; never add them to the next month's
+allotment or count unpaid amounts as spending. Historical updates recalculate
+outstanding amounts and balances automatically.
+
 Apply `src/database/recurring-allotments.sql` after the existing finance schema
 and then `src/database/recurring-template-defaults.sql` before deploying this API.
 The additive migrations are safe to rerun and leave existing template definitions

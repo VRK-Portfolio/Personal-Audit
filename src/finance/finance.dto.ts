@@ -65,6 +65,16 @@ export class GenerateRecurringDto extends RecurringCycleDto {}
 
 export class RecurringAllotmentsQueryDto extends PartialType(RecurringCycleDto, { skipNullProperties: false }) {}
 
+export class FinanceBalanceQueryDto {
+    @Matches(/^\d{4}-\d{2}-\d{2}$/)
+    @IsDateString({ strict: true })
+    start!: string;
+
+    @Matches(/^\d{4}-\d{2}-\d{2}$/)
+    @IsDateString({ strict: true })
+    end!: string;
+}
+
 export class UpdateRecurringActualDto extends RecurringCycleDto {
     @Transform(({ value }) => typeof value === 'string' && value.trim() !== '' ? Number(value) : value)
     @IsNumber({ maxDecimalPlaces: 2 })

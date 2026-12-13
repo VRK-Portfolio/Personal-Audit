@@ -132,6 +132,90 @@ describe.runIf(!!process.env.FINANCE_TEST_DATABASE_URL)('Finance PostgreSQL pers
         return permissions;
     };
 
+    it('automatically carries cumulative closing balances across cycles without creating or double-counting records', async () => {
+        await finance.createEntry(workspace.id, ownerId, { ...expense, kind: 'income', amount: 1000.10, date: '2026-11-05' });
+        const previousExpense = await finance.createEntry(workspace.id, ownerId, { ...expense, amount: 200.05, date: '2026-11-10' });
+        await finance.createEntry(workspace.id, ownerId, { ...expense, kind: 'savings', budgetGroup: 'savings', amount: 100.01, date: '2026-11-20' });
+        const template = await finance.createTemplate(workspace.id, ownerId, { name: 'Recurring expense', kind: 'expense', amount: 200, budgetGroup: 'needs' });
+        await finance.generate(workspace.id, ownerId, '2026-12-05');
+        await finance.createAllotments(workspace.id, ownerId, '2026-12-05');
+        await finance.updateActual(workspace.id, ownerId, template.id, { cycleStart: '2026-12-05', actualAmount: 50.05 });
+        await finance.createEntry(workspace.id, ownerId, { ...expense, kind: 'income', amount: 300.10, date: '2026-12-05' });
+        await finance.createEntry(workspace.id, ownerId, { ...expense, amount: 100.02, date: '2027-01-04' });
+        await finance.createEntry(workspace.id, ownerId, { ...expense, kind: 'savings', budgetGroup: 'savings', amount: 50.01, date: '2026-12-31' });
+        await finance.createEntry(workspace.id, ownerId, { ...expense, kind: 'income', amount: 999, date: '2027-01-05' });
+        await finance.createEntry(otherWorkspace.id, otherOwnerId, { ...expense, kind: 'income', amount: 10000 });
+        const url = `/workspace/${workspace.id}/finance/balance`;
+        const dates = { start: '2026-12-05', end: '2027-01-04' };
+        await request(app.getHttpServer()).get(url).query(dates).expect(401);
+        const result = await request(app.getHttpServer()).get(url).query(dates).set('Cookie', cookie()).expect(200);
+        expect(result.body.data).toEqual({
+            ...dates, openingBalance: 700.04, income: 300.10, expenses: 150.07, savings: 50.01,
+            netMovement: 100.02, closingBalance: 800.06,
+        });
+        const recordCount = await db.getRepository(FinanceEntry).count();
+        expect(await finance.balance(workspace.id, ownerId, dates.start, dates.end)).toEqual(result.body.data);
+        expect(await db.getRepository(FinanceEntry).count()).toBe(recordCount);
+        expect(await finance.balance(workspace.id, ownerId, '2027-01-05', '2027-02-04')).toMatchObject({ openingBalance: 800.06, closingBalance: 1799.06 });
+        expect(await finance.balance(workspace.id, ownerId, '2027-02-05', '2027-03-04')).toMatchObject({ openingBalance: 1799.06, netMovement: 0, closingBalance: 1799.06 });
+        await finance.updateEntry(workspace.id, ownerId, previousExpense.id, { amount: 1000.05 });
+        expect(await finance.balance(workspace.id, ownerId, dates.start, dates.end)).toMatchObject({ openingBalance: -99.96, closingBalance: 0.06 });
+        await finance.updateEntry(workspace.id, ownerId, previousExpense.id, { amount: 1100.05 });
+        expect(await finance.balance(workspace.id, ownerId, dates.start, dates.end)).toMatchObject({ openingBalance: -199.96, closingBalance: -99.94 });
+        expect(await finance.balance(workspace.id, ownerId, '2027-01-05', '2027-02-04')).toMatchObject({ openingBalance: -99.94 });
+        await finance.deleteEntry(workspace.id, ownerId, previousExpense.id);
+        expect(await finance.balance(workspace.id, ownerId, dates.start, dates.end)).toMatchObject({ openingBalance: 900.09, closingBalance: 1000.11 });
+    });
+
+    it('validates balance/history dates, isolates workspaces, and requires appropriate View permissions', async () => {
+        const base = `/workspace/${workspace.id}/finance`;
+        const dates = { start: '2026-12-05', end: '2027-01-04' };
+        expect(await finance.balance(workspace.id, ownerId, dates.start, dates.end)).toMatchObject({ openingBalance: 0, netMovement: 0, closingBalance: 0 });
+        for (const query of [{}, { ...dates, start: '2026-02-30' }, { ...dates, end: '2026-12-04' }, { ...dates, accountId: ownerId }]) {
+            await request(app.getHttpServer()).get(`${base}/balance`).query(query).set('Cookie', cookie()).expect(400);
+        }
+        await request(app.getHttpServer()).get(`${base}/recurring/history`).set('Cookie', cookie()).expect(400);
+        await request(app.getHttpServer()).get(`${base}/recurring/history`).query({ cycleStart: '2026-02-30' }).set('Cookie', cookie()).expect(400);
+        await request(app.getHttpServer()).get(`${base}/recurring/history`).query({ cycleStart: dates.start }).expect(401);
+        await request(app.getHttpServer()).get(`${base}/balance`).query(dates).set('Cookie', cookie(otherOwnerId)).expect(404);
+        await request(app.getHttpServer()).get(`${base}/recurring/history`).query({ cycleStart: dates.start }).set('Cookie', cookie(otherOwnerId)).expect(404);
+        const permissions = viewPermissions();
+        permissions.savings.view = false;
+        permissions.recurring.view = false;
+        const members = new WorkspaceMembersService(db);
+        const member = await members.add(workspace.id, ownerId, { userId: otherOwnerId, permissions });
+        await request(app.getHttpServer()).get(`${base}/balance`).query(dates).set('Cookie', cookie(otherOwnerId)).expect(403);
+        await request(app.getHttpServer()).get(`${base}/recurring/history`).query({ cycleStart: dates.start }).set('Cookie', cookie(otherOwnerId)).expect(403);
+        permissions.savings.view = true;
+        await members.update(workspace.id, ownerId, member.id, { permissions });
+        await request(app.getHttpServer()).get(`${base}/balance`).query(dates).set('Cookie', cookie(otherOwnerId)).expect(200);
+    });
+
+    it('keeps earlier unpaid amounts separate from new allotments and tracks actuals across template history', async () => {
+        const template = await finance.createTemplate(workspace.id, ownerId, { name: 'Recharge history', kind: 'expense', amount: 200, budgetGroup: 'needs' });
+        for (const [cycleStart, actualAmount] of [['2026-11-05', 50.05], ['2026-12-05', 250.55], ['2027-01-05', 400], ['2027-02-05', 999]] as const) {
+            await finance.createAllotments(workspace.id, ownerId, cycleStart);
+            await finance.updateActual(workspace.id, ownerId, template.id, { cycleStart, actualAmount });
+        }
+        const rowsBefore = await db.getRepository(RecurringAllotment).find();
+        const url = `/workspace/${workspace.id}/finance/recurring/history`;
+        const result = await request(app.getHttpServer()).get(url).query({ cycleStart: '2027-01-05' }).set('Cookie', cookie()).expect(200);
+        expect(result.body.data).toEqual([{
+            id: template.id, name: template.name, kind: 'expense', currentActual: 400,
+            totalActual: 700.60, totalAllotted: 600, priorOutstanding: 149.95,
+            outstandingCycles: [expect.objectContaining({ cycleStart: '2026-11-05', allottedAmount: 200, actualAmount: 50.05, remaining: 149.95 })],
+        }]);
+        expect(await new FinanceService(db).recurringHistory(workspace.id, ownerId, '2027-01-05')).toEqual(result.body.data);
+        expect(await db.getRepository(RecurringAllotment).find()).toEqual(rowsBefore);
+        await finance.createAllotments(workspace.id, ownerId, '2027-03-05');
+        expect((await finance.allotments(workspace.id, ownerId, '2027-03-05'))[0]).toMatchObject({ allottedAmount: 200, actualAmount: 0 });
+        await finance.updateActual(workspace.id, ownerId, template.id, { cycleStart: '2026-11-05', actualAmount: 200 });
+        expect(await finance.recurringHistory(workspace.id, ownerId, '2027-01-05')).toMatchObject([{ priorOutstanding: 0, totalActual: 850.55, outstandingCycles: [] }]);
+        expect(await finance.recurringHistory(otherWorkspace.id, otherOwnerId, '2027-01-05')).toEqual([]);
+        await finance.deleteTemplate(workspace.id, ownerId, template.id);
+        expect(await finance.recurringHistory(workspace.id, ownerId, '2027-01-05')).toMatchObject([{ id: template.id, totalActual: 850.55 }]);
+    });
+
     it('lets only owners search exact emails and manage registered members without exposing private fields', async () => {
         const url = `/workspace/${workspace.id}/members`;
         await request(app.getHttpServer()).get(url).expect(401);

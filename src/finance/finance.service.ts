@@ -1,8 +1,9 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { DataSource, EntityManager, In } from 'typeorm';
+import { DataSource, EntityManager, In, LessThanOrEqual } from 'typeorm';
 import { Workspace } from '../workspace/entities/workspace.entity.js';
 import { workspaceBudgetGroups } from '../workspace/enum/budget-groups.js';
 import { FinanceEntry, financeKinds, RecurringAllotment, RecurringApplication, RecurringTemplate } from './finance.entity.js';
+import type { FinanceKind } from './finance.entity.js';
 import { canAccess, requireAccess, workspaceAccess } from '../workspace/workspace-access.js';
 import type { CreateFinanceEntryDto, CreateRecurringTemplateDto, FinanceFieldsDto, UpdateFinanceEntryDto, UpdateRecurringActualDto, UpdateRecurringTemplateDto } from './finance.dto.js';
 
@@ -28,6 +29,10 @@ export class FinanceService {
         const { access } = await this.workspace(manager, workspaceId, ownerId);
         const kinds = financeKinds.filter((kind) => canAccess(access, kind, 'view'));
         if (!kinds.length) return [];
+        return this.financeRecords(manager, workspaceId, kinds);
+    }
+
+    private async financeRecords(manager: EntityManager, workspaceId: string, kinds: FinanceKind[]) {
         const [entries, allotments] = await Promise.all([
             manager.find(FinanceEntry, { where: { workspaceId, kind: In(kinds) } }),
             manager.find(RecurringAllotment, { where: { workspaceId } }),
@@ -44,6 +49,28 @@ export class FinanceService {
                 recurringAllottedAmount: row.amount,
             })),
         ].sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id));
+    }
+
+    async balance(workspaceId: string, userId: string, start: string, end: string) {
+        if (start > end) throw new BadRequestException('Start date must be on or before end date');
+        return this.dataSource.transaction('REPEATABLE READ', async manager => {
+            const { access } = await this.workspace(manager, workspaceId, userId);
+            for (const kind of financeKinds) requireAccess(access, kind, 'view');
+            const records = await this.financeRecords(manager, workspaceId, [...financeKinds]);
+            let openingCents = 0;
+            const movement = { income: 0, expense: 0, savings: 0 };
+            for (const record of records) {
+                const cents = Math.round(record.amount * 100);
+                if (record.date < start) openingCents += record.kind === 'income' ? cents : -cents;
+                else if (record.date <= end) movement[record.kind] += cents;
+            }
+            const netCents = movement.income - movement.expense - movement.savings;
+            return {
+                start, end, openingBalance: openingCents / 100,
+                income: movement.income / 100, expenses: movement.expense / 100, savings: movement.savings / 100,
+                netMovement: netCents / 100, closingBalance: (openingCents + netCents) / 100,
+            };
+        });
     }
 
     async createEntry(workspaceId: string, ownerId: string, dto: CreateFinanceEntryDto) {
@@ -162,6 +189,42 @@ export class FinanceService {
             order: { cycleStart: 'DESC', name: 'ASC', id: 'ASC' },
         });
         return rows.map(row => this.allotmentView(row));
+    }
+
+    async recurringHistory(workspaceId: string, userId: string, cycleStart: string) {
+        const manager = this.dataSource.manager;
+        const { access } = await this.workspace(manager, workspaceId, userId);
+        requireAccess(access, 'recurring', 'view');
+        const rows = await manager.find(RecurringAllotment, {
+            where: { workspaceId, cycleStart: LessThanOrEqual(cycleStart) },
+            order: { cycleStart: 'DESC', name: 'ASC', id: 'ASC' },
+        });
+        const items = new Map<string, {
+            id: string; name: string; kind: FinanceKind;
+            currentActual: number; totalActual: number; totalAllotted: number; priorOutstanding: number;
+            outstandingCycles: (ReturnType<FinanceService['allotmentView']> & { remaining: number })[];
+        }>();
+        for (const row of rows) {
+            let item = items.get(row.templateId);
+            if (!item) {
+                item = { id: row.templateId, name: row.name, kind: row.kind, currentActual: 0, totalActual: 0, totalAllotted: 0, priorOutstanding: 0, outstandingCycles: [] };
+                items.set(row.templateId, item);
+            }
+            const actualCents = Math.round(row.actualAmount * 100);
+            const allottedCents = Math.round(row.amount * 100);
+            item.totalActual += actualCents;
+            item.totalAllotted += allottedCents;
+            if (row.cycleStart === cycleStart) item.currentActual += actualCents;
+            else {
+                const remaining = Math.max(0, allottedCents - actualCents);
+                item.priorOutstanding += remaining;
+                if (remaining > 0) item.outstandingCycles.push({ ...this.allotmentView(row), remaining: remaining / 100 });
+            }
+        }
+        return [...items.values()].map(item => ({
+            ...item, currentActual: item.currentActual / 100, totalActual: item.totalActual / 100,
+            totalAllotted: item.totalAllotted / 100, priorOutstanding: item.priorOutstanding / 100,
+        })).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
     }
 
     async createAllotments(workspaceId: string, userId: string, cycleStart: string) {

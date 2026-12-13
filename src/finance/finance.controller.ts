@@ -2,7 +2,7 @@ import { Body, Controller, Delete, Get, Inject, Param, ParseUUIDPipe, Patch, Pos
 import { JwtGaurd } from '../auth/gaurd/jwt.gaurd.js';
 import type { AuthenticatedUser } from '../@types/authenticated-user.js';
 import { successResponse } from '../common/response/api-response.js';
-import { CreateFinanceEntryDto, CreateRecurringTemplateDto, GenerateRecurringDto, RecurringAllotmentsQueryDto, RecurringCycleDto, UpdateFinanceEntryDto, UpdateRecurringActualDto, UpdateRecurringTemplateDto } from './finance.dto.js';
+import { CreateFinanceEntryDto, CreateRecurringTemplateDto, FinanceBalanceQueryDto, GenerateRecurringDto, RecurringAllotmentsQueryDto, RecurringCycleDto, UpdateFinanceEntryDto, UpdateRecurringActualDto, UpdateRecurringTemplateDto } from './finance.dto.js';
 import { FinanceService } from './finance.service.js';
 
 @Controller('workspace/:workspaceId/finance')
@@ -13,6 +13,11 @@ export class FinanceController {
     @Get('entries')
     async entries(@Param('workspaceId', ParseUUIDPipe) workspaceId: string, @Req() req: AuthenticatedUser) {
         return successResponse(await this.finance.entries(workspaceId, req.userId), 'Records retrieved successfully');
+    }
+
+    @Get('balance')
+    async balance(@Param('workspaceId', ParseUUIDPipe) workspaceId: string, @Req() req: AuthenticatedUser, @Query() query: FinanceBalanceQueryDto) {
+        return successResponse(await this.finance.balance(workspaceId, req.userId, query.start, query.end), 'Carry-forward balance retrieved successfully');
     }
 
     @Post('entries')
@@ -58,6 +63,11 @@ export class FinanceController {
     @Get('recurring/allotments')
     async allotments(@Param('workspaceId', ParseUUIDPipe) workspaceId: string, @Req() req: AuthenticatedUser, @Query() query: RecurringAllotmentsQueryDto) {
         return successResponse(await this.finance.allotments(workspaceId, req.userId, query.cycleStart), 'Recurring allotments retrieved successfully');
+    }
+
+    @Get('recurring/history')
+    async recurringHistory(@Param('workspaceId', ParseUUIDPipe) workspaceId: string, @Req() req: AuthenticatedUser, @Query() query: RecurringCycleDto) {
+        return successResponse(await this.finance.recurringHistory(workspaceId, req.userId, query.cycleStart), 'Recurring history retrieved successfully');
     }
 
     @Post('recurring/allotments')
