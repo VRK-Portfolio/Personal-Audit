@@ -15,6 +15,8 @@ CREATE TABLE IF NOT EXISTS recurring_allotments (
     UNIQUE ("workspaceId", "templateId", "cycleStart")
 );
 ALTER TABLE recurring_allotments
+    DROP CONSTRAINT IF EXISTS recurring_allotments_check,
+    DROP CONSTRAINT IF EXISTS recurring_allotments_check1,
     DROP CONSTRAINT IF EXISTS "recurring_allotments_actualAmount_check",
     DROP CONSTRAINT IF EXISTS "recurring_allotments_appliedAmount_check",
     ADD CONSTRAINT "recurring_allotments_actualAmount_check" CHECK ("actualAmount" >= 0),

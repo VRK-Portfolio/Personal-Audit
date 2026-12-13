@@ -64,8 +64,11 @@ describe.runIf(!!process.env.FINANCE_TEST_DATABASE_URL)('Finance PostgreSQL pers
             await runner.query(`ALTER TABLE recurring_allotments
                 DROP CONSTRAINT "recurring_allotments_actualAmount_check",
                 DROP CONSTRAINT "recurring_allotments_appliedAmount_check",
-                ADD CONSTRAINT "recurring_allotments_actualAmount_check" CHECK ("actualAmount" >= 0 AND "actualAmount" <= amount),
-                ADD CONSTRAINT "recurring_allotments_appliedAmount_check" CHECK ("appliedAmount" >= 0 AND "appliedAmount" <= amount)`);
+                ADD CHECK ("actualAmount" >= 0 AND "actualAmount" <= amount),
+                ADD CHECK ("appliedAmount" >= 0 AND "appliedAmount" <= amount)`);
+            const legacyChecks: { conname: string }[] = await runner.query(`SELECT conname FROM pg_constraint
+                WHERE conrelid = 'recurring_allotments'::regclass AND conname IN ('recurring_allotments_check', 'recurring_allotments_check1')`);
+            expect(legacyChecks.map(row => row.conname).sort()).toEqual(['recurring_allotments_check', 'recurring_allotments_check1']);
             await runner.query(allotmentsSql);
             await runner.query(allotmentsSql);
             const defaultsSql = await readFile(new URL('../database/recurring-template-defaults.sql', import.meta.url), 'utf8');

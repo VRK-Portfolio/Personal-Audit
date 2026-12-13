@@ -254,6 +254,10 @@ For existing deployments, rerun `src/database/recurring-allotments.sql` before
 deploying this update. It replaces the old actual/applied maximum constraints
 with nonnegative checks without changing stored amounts. Do not rerun the
 initial finance schema or enable production synchronization.
+The script removes both legacy PostgreSQL-generated names
+(`recurring_allotments_check` and `recurring_allotments_check1`) and explicitly
+named actual/applied constraints. Rerun it if an excess actual still fails with
+one of these legacy constraint names.
 
 Template creation and updates accept `defaultPaymentStatus` (`unpaid`, `partial`,
 or `paid`) and `defaultPartialAmount`. New and migrated templates default to
