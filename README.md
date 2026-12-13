@@ -250,6 +250,10 @@ Both dates are required and start must not exceed end. View access to all three
 finance modules is required; partial-access members cannot retrieve combined balances.
 Opening balance is all earlier recorded income minus expenses and savings.
 Closing balance is opening plus net movement within the inclusive selected dates.
+The frontend displays this closing amount directly as the month's recorded
+balance, without a separate opening-balance amount. With no earlier records,
+opening is zero; if only the immediately previous month is empty, older
+accumulated balances still carry forward.
 Positive and negative balances automatically carry across workspace cycles,
 including empty months and year boundaries. Calculations use canonical records
 and cents, exclude linked generated duplicates, and never create carry-forward
