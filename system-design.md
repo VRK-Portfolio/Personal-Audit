@@ -53,6 +53,22 @@
 
 
 ## 4. API Endpoints:
+### Personal salary calculator (implemented)
+
+- `POST /salary/calculate`: authenticated FY 2026–27 salary and annual/quarterly
+  AIP estimates, including the alternative tax regime. No persistence.
+- `GET /salary/preferences`: signed-in user's calculator settings, or null.
+- `PUT /salary/preferences`: replace the signed-in user's settings.
+
+Settings are private to the authenticated user and are independent of workspace
+membership. A user foreign key cascades deletion; production schema is supplied
+in `src/database/salary-preferences.sql`. Responses are not cached. Tax
+calculation is authoritative in the backend; the frontend debounces requests,
+validates responses, and saves only by explicit action. Actual payslip and
+deduction history are not included. See the README for the request contract.
+
+### Existing planned endpoints
+
 1. **/api/auth/register** - Register the  new user into the Personal Finance Audit Application
 2. **/api/auth/login** - Login the existing user into the personal finance audit application
 3. **/api/auth/logout** - Logout if the user is already logged in into the application.

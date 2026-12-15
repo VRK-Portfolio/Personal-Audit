@@ -25,6 +25,83 @@
 
 [Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
 
+## Salary and annual incentive plan API
+
+These cookie-authenticated routes belong to the signed-in user, not a shared
+workspace. Request bodies must contain numbers for amounts (up to two decimal
+places), all listed fields, and no extra fields such as `userId`.
+
+| Method | Route | Behaviour |
+| --- | --- | --- |
+| POST | `/salary/calculate` | Calculate FY 2026–27 salary/AIP and the alternative regime, without saving. |
+| GET | `/salary/preferences` | Read personal settings, or return `data: null` when none are saved. |
+| PUT | `/salary/preferences` | Replace the signed-in user's settings; return the saved inputs and timestamp. |
+
+POST and PUT use the same body:
+
+```json
+{
+  "gross": 1200000,
+  "bonus": 25,
+  "bonusMode": "percentage",
+  "incentiveFrequency": "quarterly",
+  "esppPercent": 0,
+  "basicMonthly": 40000,
+  "pfMode": "basic",
+  "pfMonthly": 0,
+  "professionalTaxMode": "karnataka",
+  "professionalTax": 0,
+  "insuranceMonthly": 0,
+  "otherMonthly": 0,
+  "hraExemption": 0,
+  "other80C": 0,
+  "otherExemptions": 0,
+  "regime": "new",
+  "age": "under60"
+}
+```
+
+`gross` is annual salary and allowances excluding AIP and employer
+contributions, not CTC or total target cash. Percentage AIP assumes annual base
+pay equals that salary; use an amount when the plan's base differs. Annual
+incentive targets assume full-year eligibility and 100% achievement; quarterly
+means four equal payouts in the same tax year. The calculation response is
+`{ success, message, data: { financialYear, currency, result, comparison } }`.
+Each result contains the full tax breakdown, total target cash (`gross`),
+regular monthly take-home, annual take-home, annual net incentive, and gross,
+incremental tax and net per incentive payout. The example produces a quarterly
+net incentive of ₹50,625 and regular monthly take-home of ₹94,991.67.
+
+Income tax includes standard deductions, resident rebates, marginal relief,
+surcharge and 4% cess. Old-regime PF and other 80C investments share the
+₹150,000 cap. PF supports `basic` (12% of supplied basic + DA), `capped`
+(₹15,000 wage ceiling), `actual`, and `none`. Karnataka professional tax is
+₹2,500/year for fixed monthly gross at least ₹25,000, or zero below that or
+from age 60; `actual` permits an annual override up to ₹2,500.
+Insurance and ESPP reduce cash but are not automatic income-tax deductions.
+Incentive tax is annual tax with incentive minus tax on fixed salary alone.
+Regular salary uses fixed-salary tax, so incentive tax is not counted twice.
+Negative net impacts remain visible. Actual payslip/TDS history is not stored,
+and estimates do not claim to reproduce an employer's individual payslip.
+Rules: [Income Tax Department](https://wm.incometaxindia.gov.in/w/%E2%80%8Btax-rates-2).
+
+All three routes send `Cache-Control: no-store`. JWT ownership comes only from
+the verified cookie; settings are not exposed through workspace permissions.
+Calculation has no database writes. Settings are stored in `salary_preferences`
+with a cascading user foreign key. RLS is enabled with no public policies; the
+privileged backend role performs access checks. Before using persistence on an
+existing production database, apply [salary-preferences.sql](src/database/salary-preferences.sql);
+the script is rerunnable and does not seed personal data. Local non-production
+TypeORM synchronization creates the table using the existing project policy.
+Do not enable production synchronization. No deployment or production database
+changes are performed by adding this module.
+
+Run focused calculation, validation, authenticated HTTP and ownership tests:
+
+```bash
+npm test -- src/salary/
+```
+
 ## Project setup
 
 ```bash
@@ -108,6 +185,7 @@ these scripts against the `public` schema in order:
 4. [Finance schema](src/database/finance.sql).
 5. [Recurring allotments](src/database/recurring-allotments.sql).
 6. [Recurring template defaults](src/database/recurring-template-defaults.sql).
+7. [Personal salary calculator settings](src/database/salary-preferences.sql).
 
 Alternatively, apply them using the non-pooling database connection. Verify
 the project matches the backend's configured connection before executing SQL.

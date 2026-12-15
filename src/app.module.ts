@@ -9,6 +9,7 @@ import { AuthModule } from './auth/auth.module.js';
 import { WorkspaceModule } from './workspace/workspace.module.js';
 import { FinanceModule } from './finance/finance.module.js';
 import { databaseOptions } from './database/database.config.js';
+import { SalaryModule } from './salary/salary.module.js';
 
 @Module({
   imports: [
@@ -22,6 +23,7 @@ import { databaseOptions } from './database/database.config.js';
     UsersModule,
     WorkspaceModule,
     FinanceModule,
+    SalaryModule,
     AuthModule,
     JwtModule.registerAsync({
       global: true,
