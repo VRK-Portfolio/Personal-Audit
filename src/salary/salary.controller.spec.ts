@@ -21,6 +21,8 @@ const inputs: SalaryInput = {
   bonus: 25,
   bonusMode: 'percentage',
   incentiveFrequency: 'quarterly',
+  monthlyTaxMode: 'estimated',
+  monthlyTds: 0,
   esppPercent: 0,
   basicMonthly: 40000,
   pfMode: 'basic',
@@ -165,15 +167,184 @@ describe('salary API', () => {
         result: {
           bonus: 300000,
           gross: 1500000,
+          taxableIncome: 1425000,
+          baseTax: 93750,
+          cess: 3750,
           incomeTax: 97500,
+          professionalTax: 2500,
           incentiveNetPerPayout: 50625,
           monthlyTakeHome: 94991.67,
+          annualTakeHome: 1342400,
+          slabs: [
+            {
+              lowerBound: 0,
+              upperBound: 400000,
+              rate: 0,
+              amount: 400000,
+              tax: 0,
+              afterTax: 400000,
+            },
+            {
+              lowerBound: 400000,
+              upperBound: 800000,
+              rate: 5,
+              amount: 400000,
+              tax: 20000,
+              afterTax: 380000,
+            },
+            {
+              lowerBound: 800000,
+              upperBound: 1200000,
+              rate: 10,
+              amount: 400000,
+              tax: 40000,
+              afterTax: 360000,
+            },
+            {
+              lowerBound: 1200000,
+              upperBound: 1600000,
+              rate: 15,
+              amount: 225000,
+              tax: 33750,
+              afterTax: 191250,
+            },
+            {
+              lowerBound: 1600000,
+              upperBound: 2000000,
+              rate: 20,
+              amount: 0,
+              tax: 0,
+              afterTax: 0,
+            },
+            {
+              lowerBound: 2000000,
+              upperBound: 2400000,
+              rate: 25,
+              amount: 0,
+              tax: 0,
+              afterTax: 0,
+            },
+            {
+              lowerBound: 2400000,
+              upperBound: null,
+              rate: 30,
+              amount: 0,
+              tax: 0,
+              afterTax: 0,
+            },
+          ],
         },
-        comparison: { gross: 1500000 },
+        comparison: {
+          gross: 1500000,
+          taxableIncome: 1389900,
+          baseTax: 229470,
+          cess: 9178.8,
+          incomeTax: 238650,
+          slabs: [
+            {
+              lowerBound: 0,
+              upperBound: 250000,
+              rate: 0,
+              amount: 250000,
+              tax: 0,
+              afterTax: 250000,
+            },
+            {
+              lowerBound: 250000,
+              upperBound: 500000,
+              rate: 5,
+              amount: 250000,
+              tax: 12500,
+              afterTax: 237500,
+            },
+            {
+              lowerBound: 500000,
+              upperBound: 1000000,
+              rate: 20,
+              amount: 500000,
+              tax: 100000,
+              afterTax: 400000,
+            },
+            {
+              lowerBound: 1000000,
+              upperBound: null,
+              rate: 30,
+              amount: 389900,
+              tax: 116970,
+              afterTax: 272930,
+            },
+          ],
+        },
       },
     });
     expect(repository.upsert).not.toHaveBeenCalled();
     expect(rows.size).toBe(0);
+  });
+
+  it('calculates and persists actual monthly TDS separately from annual tax', async () => {
+    const actualInputs = {
+      ...inputs,
+      gross: 2400000,
+      bonus: 0,
+      pfMode: 'actual',
+      pfMonthly: 10000,
+      professionalTaxMode: 'actual',
+      professionalTax: 2400,
+      monthlyTaxMode: 'actual',
+      monthlyTds: 25000,
+    };
+    const calculated = await request(app.getHttpServer())
+      .post('/salary/calculate')
+      .set('Cookie', cookie(alice))
+      .send(actualInputs)
+      .expect(201);
+    expect(calculated.body.data.result).toMatchObject({
+      monthlyTds: 25000,
+      monthlyTakeHome: 164800,
+      incomeTax: 292500,
+      annualTakeHome: 1985100,
+    });
+    await request(app.getHttpServer())
+      .put('/salary/preferences')
+      .set('Cookie', cookie(alice))
+      .send(actualInputs)
+      .expect(200);
+    const loaded = await request(app.getHttpServer())
+      .get('/salary/preferences')
+      .set('Cookie', cookie(alice))
+      .expect(200);
+    expect(loaded.body.data.inputs).toEqual(actualInputs);
+  });
+
+  it('keeps legacy requests and saved settings on estimated monthly TDS', async () => {
+    const legacyInputs = Object.fromEntries(
+      Object.entries(inputs).filter(
+        ([key]) => !['monthlyTaxMode', 'monthlyTds'].includes(key),
+      ),
+    );
+    const calculated = await request(app.getHttpServer())
+      .post('/salary/calculate')
+      .set('Cookie', cookie(alice))
+      .send(legacyInputs)
+      .expect(201);
+    expect(calculated.body.data.result).toMatchObject({
+      monthlyTakeHome: 94991.67,
+      monthlyTds: 0,
+    });
+    rows.set(
+      alice,
+      Object.assign(new SalaryPreferences(), {
+        userId: alice,
+        financialYear: '2026-27',
+        inputs: legacyInputs,
+        updatedAt: new Date(),
+      }),
+    );
+    const loaded = await request(app.getHttpServer())
+      .get('/salary/preferences')
+      .set('Cookie', cookie(alice))
+      .expect(200);
+    expect(loaded.body.data.inputs).toEqual(inputs);
   });
 
   it('saves and reloads only the signed-in user settings and replaces rather than duplicating them', async () => {
@@ -243,6 +414,9 @@ describe('salary API', () => {
       { hraExemption: 1200001 },
       { hraExemption: 1000000, otherExemptions: 600000 },
       { incentiveFrequency: 'monthly' },
+      { monthlyTaxMode: 'invalid' },
+      { monthlyTds: -1 },
+      { monthlyTds: 0.001 },
       { regime: 'invalid' },
     ]) {
       await request(app.getHttpServer())

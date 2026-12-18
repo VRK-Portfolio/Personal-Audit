@@ -79,8 +79,9 @@ export class SalaryService {
         'Saved salary settings use an unsupported financial year.',
       );
     }
+    const inputs = plainToInstance(SalaryInputDto, saved.inputs);
     if (
-      validateSync(plainToInstance(SalaryInputDto, saved.inputs), {
+      validateSync(inputs, {
         whitelist: true,
         forbidNonWhitelisted: true,
       }).length
@@ -89,10 +90,10 @@ export class SalaryService {
         'Saved salary settings are invalid.',
       );
     }
-    this.validate(saved.inputs);
+    this.validate(inputs);
     return {
       financialYear: saved.financialYear,
-      inputs: saved.inputs,
+      inputs,
       updatedAt: saved.updatedAt,
     };
   }

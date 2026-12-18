@@ -6,6 +6,8 @@ const fixture: SalaryInput = {
   bonus: 0,
   bonusMode: 'amount',
   incentiveFrequency: 'annual',
+  monthlyTaxMode: 'estimated',
+  monthlyTds: 0,
   esppPercent: 0,
   basicMonthly: 0,
   pfMode: 'actual',
@@ -24,6 +26,117 @@ const calculate = (overrides: Partial<SalaryInput> = {}) =>
   calculateSalary({ ...fixture, ...overrides });
 
 describe('salary calculation', () => {
+  it('uses actual monthly TDS for cash pay without changing annual tax or incentive estimates', () => {
+    for (const regime of ['new', 'old'] as const) {
+      const inputs: Partial<SalaryInput> = {
+        regime,
+        gross: 2400000,
+        bonus: 200000,
+        pfMonthly: 10000,
+        professionalTax: 2400,
+      };
+      const estimated = calculate(inputs);
+      const actual = calculate({
+        ...inputs,
+        monthlyTaxMode: 'actual',
+        monthlyTds: 25000,
+      });
+      expect(actual.monthlyTds).toBe(25000);
+      expect(actual.monthlyTakeHome).toBe(164800);
+      expect(estimated.monthlyTds).toBe(
+        Math.round((estimated.fixedIncomeTax / 12) * 100) / 100,
+      );
+      expect(actual.incomeTax).toBe(estimated.incomeTax);
+      expect(actual.cess).toBe(estimated.cess);
+      expect(actual.annualTakeHome).toBe(estimated.annualTakeHome);
+      expect(actual.averageMonthlyTakeHome).toBe(
+        estimated.averageMonthlyTakeHome,
+      );
+      expect(actual.incentiveNetPerPayout).toBe(
+        estimated.incentiveNetPerPayout,
+      );
+      expect(actual.slabs).toEqual(estimated.slabs);
+    }
+  });
+
+  it('accepts zero actual TDS and retains negative cash pay for large withholding', () => {
+    expect(
+      calculate({ monthlyTaxMode: 'actual', monthlyTds: 0 }).monthlyTakeHome,
+    ).toBe(150000);
+    expect(
+      calculate({ monthlyTaxMode: 'actual', monthlyTds: 160000 })
+        .monthlyTakeHome,
+    ).toBe(-10000);
+    expect(calculate({ monthlyTds: 160000 }).monthlyTakeHome).toBe(
+      calculate().monthlyTakeHome,
+    );
+  });
+
+  it('splits rounded taxable income into progressive slabs before cess', () => {
+    const result = calculate({ gross: 2375000.18 });
+    expect(result.taxableIncome).toBe(2300000);
+    expect(
+      result.slabs.map(({ rate, amount, tax, afterTax }) => ({
+        rate,
+        amount,
+        tax,
+        afterTax,
+      })),
+    ).toEqual([
+      { rate: 0, amount: 400000, tax: 0, afterTax: 400000 },
+      { rate: 5, amount: 400000, tax: 20000, afterTax: 380000 },
+      { rate: 10, amount: 400000, tax: 40000, afterTax: 360000 },
+      { rate: 15, amount: 400000, tax: 60000, afterTax: 340000 },
+      { rate: 20, amount: 400000, tax: 80000, afterTax: 320000 },
+      { rate: 25, amount: 300000, tax: 75000, afterTax: 225000 },
+      { rate: 30, amount: 0, tax: 0, afterTax: 0 },
+    ]);
+    expect(result.baseTax).toBe(275000);
+    expect(result.cess).toBe(11000);
+    expect(result.incomeTax).toBe(286000);
+    expect(result.annualTakeHome).toBe(2089000.18);
+  });
+
+  it('allocates only income above the exact boundary to the next slab', () => {
+    const at = calculate({ gross: 2475000 });
+    const above = calculate({ gross: 2475010 });
+    expect(at.slabs.at(-1)).toMatchObject({
+      lowerBound: 2400000,
+      upperBound: null,
+      rate: 30,
+      amount: 0,
+      tax: 0,
+    });
+    expect(above.slabs.at(-1)).toMatchObject({
+      amount: 10,
+      tax: 3,
+      afterTax: 7,
+    });
+    expect(above.baseTax - at.baseTax).toBe(3);
+  });
+
+  it('reconciles slab totals for both regimes, all age bands and exempt income', () => {
+    for (const regime of ['new', 'old'] as const) {
+      for (const age of ['under60', '60to79', '80plus'] as const) {
+        for (const gross of [40000, 550000, 1800000, 60075000]) {
+          const result = calculate({ regime, age, gross });
+          expect(result.slabs.reduce((sum, slab) => sum + slab.amount, 0)).toBe(
+            result.taxableIncome,
+          );
+          expect(result.slabs.reduce((sum, slab) => sum + slab.tax, 0)).toBe(
+            result.baseTax,
+          );
+          for (const slab of result.slabs) {
+            expect(
+              slab.upperBound === null || slab.upperBound > slab.lowerBound,
+            ).toBe(true);
+            expect(slab.afterTax).toBe(slab.amount - slab.tax);
+          }
+        }
+      }
+    }
+  });
+
   it('applies the new-regime rebate and standard deduction at the exact boundary', () => {
     const result = calculate({ gross: 1275000 });
     expect(result.taxableIncome).toBe(1200000);

@@ -72,6 +72,14 @@ regular monthly take-home, annual take-home, annual net incentive, and gross,
 incremental tax and net per incentive payout. The example produces a quarterly
 net incentive of ₹50,625 and regular monthly take-home of ₹94,991.67.
 
+Both `result` and `comparison` include `slabs`, generated from the same
+progressive bands used for base tax. Each row has `lowerBound`, `upperBound`
+(`null` for the open-ended band), percentage `rate` (for example `5` for 5%),
+`amount` of taxable income in the band, `tax`, and `afterTax` (`amount - tax`).
+Unused bands contain zero amounts. Taxable income is rounded to the nearest
+₹10 before allocation. Row tax totals equal `baseTax`, before rebates,
+marginal relief, surcharge and cess; `afterTax` is not take-home salary.
+
 Income tax includes standard deductions, resident rebates, marginal relief,
 surcharge and 4% cess. Old-regime PF and other 80C investments share the
 ₹150,000 cap. PF supports `basic` (12% of supplied basic + DA), `capped`
@@ -81,6 +89,15 @@ from age 60; `actual` permits an annual override up to ₹2,500.
 Insurance and ESPP reduce cash but are not automatic income-tax deductions.
 Incentive tax is annual tax with incentive minus tax on fixed salary alone.
 Regular salary uses fixed-salary tax, so incentive tax is not counted twice.
+For a specific payslip month, optional `monthlyTaxMode: "actual"` and
+`monthlyTds` replace the estimated monthly withholding with actual TDS
+(including cess). The result's `monthlyTds` is the applied monthly amount.
+Only `monthlyTakeHome` changes: fixed monthly gross less payroll deductions
+and actual TDS. Annual tax, annual take-home, annual monthly average and AIP
+estimates remain unchanged; actual monthly cash is not annualized. Monthly
+gross and professional tax still use annual amounts divided by 12. Omitted
+fields and legacy saved preferences default to `"estimated"` and `0`.
+No database migration is needed because preferences store inputs as JSON.
 Negative net impacts remain visible. Actual payslip/TDS history is not stored,
 and estimates do not claim to reproduce an employer's individual payslip.
 Rules: [Income Tax Department](https://wm.incometaxindia.gov.in/w/%E2%80%8Btax-rates-2).

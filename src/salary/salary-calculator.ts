@@ -3,6 +3,8 @@ export interface SalaryInput {
   bonus: number;
   bonusMode: 'amount' | 'percentage';
   incentiveFrequency: 'annual' | 'quarterly';
+  monthlyTaxMode: 'estimated' | 'actual';
+  monthlyTds: number;
   esppPercent: number;
   basicMonthly: number;
   pfMode: 'basic' | 'capped' | 'actual' | 'none';
@@ -28,7 +30,11 @@ export function variablePay(values: SalaryInput) {
     : values.bonus;
 }
 
-function slabTax(income: number, regime: TaxRegime, age: SalaryInput['age']) {
+function incomeTaxSlabs(
+  income: number,
+  regime: TaxRegime,
+  age: SalaryInput['age'],
+) {
   const bands =
     regime === 'new'
       ? [
@@ -47,12 +53,29 @@ function slabTax(income: number, regime: TaxRegime, age: SalaryInput['age']) {
           [Infinity, 0.3],
         ];
   let lower = 0;
-  let tax = 0;
+  const slabs = [];
   for (const [upper, rate] of bands) {
-    tax += Math.max(0, Math.min(income, upper) - lower) * rate;
+    if (upper <= lower) continue;
+    const amount = Math.max(0, Math.min(income, upper) - lower);
+    const tax = amount * rate;
+    slabs.push({
+      lowerBound: lower,
+      upperBound: Number.isFinite(upper) ? upper : null,
+      rate: rate * 100,
+      amount: money(amount),
+      tax: money(tax),
+      afterTax: money(amount - tax),
+    });
     lower = upper;
   }
-  return tax;
+  return slabs;
+}
+
+function slabTax(income: number, regime: TaxRegime, age: SalaryInput['age']) {
+  return incomeTaxSlabs(income, regime, age).reduce(
+    (total, slab) => total + slab.tax,
+    0,
+  );
 }
 
 function surchargeRate(income: number, regime: TaxRegime) {
@@ -81,7 +104,8 @@ function calculateIncomeTax(
     Math.round(
       Math.max(0, gross - standardDeduction - deduction80C - exemptions) / 10,
     ) * 10;
-  const baseTax = slabTax(taxableIncome, regime, values.age);
+  const slabs = incomeTaxSlabs(taxableIncome, regime, values.age);
+  const baseTax = slabs.reduce((total, slab) => total + slab.tax, 0);
   const rebate =
     taxableIncome <= (regime === 'new' ? 1200000 : 500000)
       ? Math.min(baseTax, regime === 'new' ? 60000 : 12500)
@@ -115,6 +139,7 @@ function calculateIncomeTax(
     deduction80C,
     exemptions,
     taxableIncome,
+    slabs,
     baseTax: money(baseTax),
     rebate: money(rebate),
     rebateRelief: money(rebateRelief),
@@ -164,6 +189,18 @@ export function calculateSalary(
     tax.incomeTax + pf + professionalTax + espp + insurance + other,
   );
   const annualTakeHome = money(gross - deductions);
+  const monthlyTds =
+    values.monthlyTaxMode === 'actual'
+      ? values.monthlyTds
+      : money(fixedIncomeTax / 12);
+  const monthlyTakeHome =
+    values.monthlyTaxMode === 'actual'
+      ? money(
+          (values.gross - pf - professionalTax - espp - insurance - other) /
+            12 -
+            monthlyTds,
+        )
+      : money((annualTakeHome - annualNetIncentive) / 12);
   return {
     ...tax,
     gross,
@@ -182,7 +219,8 @@ export function calculateSalary(
     other,
     deductions,
     annualTakeHome,
-    monthlyTakeHome: money((annualTakeHome - annualNetIncentive) / 12),
+    monthlyTds,
+    monthlyTakeHome,
     averageMonthlyTakeHome: money(annualTakeHome / 12),
   };
 }

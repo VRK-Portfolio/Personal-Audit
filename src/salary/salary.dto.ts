@@ -18,6 +18,14 @@ export class SalaryInputDto implements SalaryInput {
   @IsIn(['annual', 'quarterly'])
   incentiveFrequency!: SalaryInput['incentiveFrequency'];
 
+  @IsIn(['estimated', 'actual'])
+  monthlyTaxMode: SalaryInput['monthlyTaxMode'] = 'estimated';
+
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(1_000_000_000)
+  monthlyTds = 0;
+
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   @Max(100)
