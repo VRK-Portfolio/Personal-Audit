@@ -2,13 +2,33 @@ import { Body, Controller, Delete, Get, Inject, Param, ParseUUIDPipe, Patch, Pos
 import { JwtGaurd } from '../auth/gaurd/jwt.gaurd.js';
 import type { AuthenticatedUser } from '../@types/authenticated-user.js';
 import { successResponse } from '../common/response/api-response.js';
-import { CreateFinanceEntryDto, CreateRecurringTemplateDto, FinanceBalanceQueryDto, GenerateRecurringDto, RecurringAllotmentsQueryDto, RecurringCycleDto, UpdateFinanceEntryDto, UpdateRecurringActualDto, UpdateRecurringTemplateDto } from './finance.dto.js';
+import { CreateFinanceCategoryDto, UpdateFinanceCategoryDto, CreateFinanceEntryDto, CreateRecurringTemplateDto, FinanceBalanceQueryDto, GenerateRecurringDto, RecurringAllotmentsQueryDto, RecurringCycleDto, UpdateFinanceEntryDto, UpdateRecurringActualDto, UpdateRecurringTemplateDto } from './finance.dto.js';
 import { FinanceService } from './finance.service.js';
 
 @Controller('workspace/:workspaceId/finance')
 @UseGuards(JwtGaurd)
 export class FinanceController {
     constructor(@Inject(FinanceService) private readonly finance: FinanceService) {}
+
+    @Get('categories')
+    async categories(@Param('workspaceId', ParseUUIDPipe) workspaceId: string, @Req() req: AuthenticatedUser) {
+        return successResponse(await this.finance.categories(workspaceId, req.userId), 'Categories retrieved successfully');
+    }
+
+    @Post('categories')
+    async createCategory(@Param('workspaceId', ParseUUIDPipe) workspaceId: string, @Req() req: AuthenticatedUser, @Body() dto: CreateFinanceCategoryDto) {
+        return successResponse(await this.finance.createCategory(workspaceId, req.userId, dto), 'Category created successfully');
+    }
+
+    @Patch('categories/:id')
+    async updateCategory(@Param('workspaceId', ParseUUIDPipe) workspaceId: string, @Param('id', ParseUUIDPipe) id: string, @Req() req: AuthenticatedUser, @Body() dto: UpdateFinanceCategoryDto) {
+        return successResponse(await this.finance.updateCategory(workspaceId, req.userId, id, dto), 'Category updated successfully');
+    }
+
+    @Delete('categories/:id')
+    async deleteCategory(@Param('workspaceId', ParseUUIDPipe) workspaceId: string, @Param('id', ParseUUIDPipe) id: string, @Req() req: AuthenticatedUser) {
+        return successResponse(await this.finance.deleteCategory(workspaceId, req.userId, id), 'Category deleted successfully');
+    }
 
     @Get('entries')
     async entries(@Param('workspaceId', ParseUUIDPipe) workspaceId: string, @Req() req: AuthenticatedUser) {

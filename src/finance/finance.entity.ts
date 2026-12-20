@@ -9,6 +9,20 @@ export type BudgetGroup = typeof budgetGroups[number];
 export const recurringPaymentStatuses = ['unpaid', 'partial', 'paid'] as const;
 export type RecurringPaymentStatus = typeof recurringPaymentStatuses[number];
 
+export interface CategoryAllocation {
+    categoryId: string | null;
+    categoryName?: string | null;
+    amount: number;
+    defaultPartialAmount?: number;
+}
+
+export interface CategoryAllotment {
+    categoryId: string | null;
+    categoryName: string | null;
+    allottedAmount: number;
+    actualAmount: number;
+}
+
 abstract class WorkspaceRecord {
     @PrimaryGeneratedColumn('uuid')
     id!: string;
@@ -22,7 +36,22 @@ abstract class WorkspaceRecord {
     workspace!: Relation<Workspace>;
 }
 
+@Entity('finance_categories')
+@Index('finance_categories_name_kind_idx', { synchronize: false })
+@Check('finance_category_kind_check', `"kind" IN ('income', 'expense', 'savings')`)
+@Check('finance_category_name_check', `char_length(name) BETWEEN 1 AND 100 AND name = btrim(name)`)
+export class FinanceCategory extends WorkspaceRecord {
+    @Column({ type: 'varchar', length: 100 })
+    name!: string;
+
+    @Column({ type: 'varchar', length: 10 })
+    kind!: FinanceKind;
+}
+
 abstract class FinanceFields extends WorkspaceRecord {
+    @Column({ type: 'uuid', nullable: true })
+    categoryId!: string | null;
+
     @Column({ type: 'text' })
     name!: string;
 
@@ -42,8 +71,14 @@ abstract class FinanceFields extends WorkspaceRecord {
     notes!: string;
 }
 
+abstract class LiveFinanceFields extends FinanceFields {
+    @ManyToOne(() => FinanceCategory, { nullable: true, onDelete: 'SET NULL', eager: true })
+    @JoinColumn({ name: 'categoryId' })
+    category?: Relation<FinanceCategory> | null;
+}
+
 @Entity('finance_entries')
-export class FinanceEntry extends FinanceFields {
+export class FinanceEntry extends LiveFinanceFields {
     @Column({ type: 'date' })
     date!: string;
 
@@ -55,8 +90,11 @@ export class FinanceEntry extends FinanceFields {
 }
 
 @Entity('recurring_templates')
-@Check('recurring_template_payment_defaults_check', `("defaultPaymentStatus" = 'partial' AND "defaultPartialAmount" > 0 AND "defaultPartialAmount" < amount) OR ("defaultPaymentStatus" IN ('unpaid', 'paid') AND "defaultPartialAmount" = 0)`)
-export class RecurringTemplate extends FinanceFields {
+@Check('recurring_template_payment_defaults_check', `("defaultPaymentStatus" = 'partial' AND "defaultPartialAmount" > 0 AND (jsonb_array_length("categoryAllocations") > 0 OR "defaultPartialAmount" < amount)) OR ("defaultPaymentStatus" IN ('unpaid', 'paid') AND "defaultPartialAmount" = 0)`)
+export class RecurringTemplate extends LiveFinanceFields {
+    @Column({ type: 'jsonb', default: () => "'[]'::jsonb" })
+    categoryAllocations!: CategoryAllocation[];
+
     @Column({ type: 'boolean', default: true })
     isActive!: boolean;
 
@@ -73,6 +111,15 @@ export class RecurringTemplate extends FinanceFields {
 @Entity('recurring_allotments')
 @Index(['workspaceId', 'templateId', 'cycleStart'], { unique: true })
 export class RecurringAllotment extends FinanceFields {
+    @Column({ type: 'jsonb', default: () => "'[]'::jsonb" })
+    categoryAllocations!: CategoryAllotment[];
+
+    @Column({ type: 'jsonb', nullable: true })
+    appliedCategoryPayments!: { categoryId: string | null; actualAmount: number }[] | null;
+
+    @Column({ type: 'varchar', length: 100, nullable: true })
+    categoryName!: string | null;
+
     @Column({ type: 'uuid' })
     templateId!: string;
 

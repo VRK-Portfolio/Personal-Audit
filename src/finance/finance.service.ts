@@ -1,15 +1,149 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { DataSource, EntityManager, In, LessThanOrEqual } from 'typeorm';
 import { Workspace } from '../workspace/entities/workspace.entity.js';
 import { workspaceBudgetGroups } from '../workspace/enum/budget-groups.js';
-import { FinanceEntry, financeKinds, RecurringAllotment, RecurringApplication, RecurringTemplate } from './finance.entity.js';
+import { FinanceCategory, FinanceEntry, financeKinds, RecurringAllotment, RecurringApplication, RecurringTemplate } from './finance.entity.js';
 import type { FinanceKind } from './finance.entity.js';
 import { canAccess, requireAccess, workspaceAccess } from '../workspace/workspace-access.js';
-import type { CreateFinanceEntryDto, CreateRecurringTemplateDto, FinanceFieldsDto, UpdateFinanceEntryDto, UpdateRecurringActualDto, UpdateRecurringTemplateDto } from './finance.dto.js';
+import type { CreateFinanceCategoryDto, UpdateFinanceCategoryDto, CreateFinanceEntryDto, CreateRecurringTemplateDto, FinanceFieldsDto, UpdateFinanceEntryDto, UpdateRecurringActualDto, UpdateRecurringTemplateDto } from './finance.dto.js';
 
 @Injectable()
 export class FinanceService {
     constructor(private readonly dataSource: DataSource) {}
+
+    private categoryView(category: FinanceCategory) {
+        return { id: category.id, name: category.name, kind: category.kind };
+    }
+
+    async categories(workspaceId: string, userId: string) {
+        const manager = this.dataSource.manager;
+        const { access } = await this.workspace(manager, workspaceId, userId);
+        const kinds = financeKinds.filter(kind => canAccess(access, kind, 'view') || canAccess(access, 'recurring', 'view'));
+        if (!kinds.length) return [];
+        const categories = await manager.find(FinanceCategory, {
+            where: { workspaceId, kind: In(kinds) }, order: { name: 'ASC', id: 'ASC' },
+        });
+        return categories.map(category => this.categoryView(category));
+    }
+
+    private async categoryName(manager: EntityManager, workspaceId: string, kind: FinanceKind, name: string, id?: string) {
+        const trimmed = typeof name === 'string' ? name.trim() : '';
+        if (!trimmed || trimmed.length > 100) throw new BadRequestException('Category name must contain 1 to 100 characters');
+        const categories = await manager.find(FinanceCategory, { where: { workspaceId, kind } });
+        if (categories.some(category => category.id !== id && category.name.toLowerCase() === trimmed.toLowerCase())) {
+            throw new ConflictException('A category with this name already exists for this kind');
+        }
+        return trimmed;
+    }
+
+    async createCategory(workspaceId: string, userId: string, dto: CreateFinanceCategoryDto) {
+        return this.dataSource.transaction(async manager => {
+            const { access } = await this.workspace(manager, workspaceId, userId, true);
+            requireAccess(access, dto.kind, 'add');
+            const name = await this.categoryName(manager, workspaceId, dto.kind, dto.name);
+            return this.categoryView(await manager.save(FinanceCategory, manager.create(FinanceCategory, {
+                workspaceId, name, kind: dto.kind,
+            })));
+        });
+    }
+
+    async updateCategory(workspaceId: string, userId: string, id: string, dto: UpdateFinanceCategoryDto) {
+        return this.dataSource.transaction(async manager => {
+            const { access } = await this.workspace(manager, workspaceId, userId, true);
+            const category = await manager.findOneBy(FinanceCategory, { id, workspaceId });
+            if (!category) throw new NotFoundException('Category not found');
+            requireAccess(access, category.kind, 'edit');
+            category.name = await this.categoryName(manager, workspaceId, category.kind, dto.name, id);
+            return this.categoryView(await manager.save(FinanceCategory, category));
+        });
+    }
+
+    async deleteCategory(workspaceId: string, userId: string, id: string) {
+        return this.dataSource.transaction(async manager => {
+            const { access } = await this.workspace(manager, workspaceId, userId, true);
+            const category = await manager.findOneBy(FinanceCategory, { id, workspaceId });
+            if (!category) throw new NotFoundException('Category not found');
+            requireAccess(access, category.kind, 'delete');
+            const templates = await manager.find(RecurringTemplate, { where: { workspaceId } });
+            for (const template of templates) {
+                const allocations = template.categoryAllocations ?? [];
+                const removed = allocations.find(item => item.categoryId === id);
+                if (!removed) continue;
+                const kept = allocations.filter(item => item.categoryId !== id).map(item => ({ ...item }));
+                const uncategorized = kept.find(item => item.categoryId === null);
+                if (uncategorized) {
+                    uncategorized.amount = (this.cents(uncategorized.amount) + this.cents(removed.amount)) / 100;
+                    if (uncategorized.defaultPartialAmount !== undefined || removed.defaultPartialAmount !== undefined) {
+                        uncategorized.defaultPartialAmount = (this.cents(uncategorized.defaultPartialAmount ?? 0) + this.cents(removed.defaultPartialAmount ?? 0)) / 100;
+                    }
+                } else kept.push({ ...removed, categoryId: null, categoryName: null });
+                template.categoryAllocations = kept;
+                await manager.save(RecurringTemplate, template);
+            }
+            await manager.delete(FinanceCategory, { id, workspaceId });
+            return { id };
+        });
+    }
+
+    private async validateCategory(manager: EntityManager, workspaceId: string, data: Pick<FinanceFieldsDto, 'kind' | 'categoryId'>) {
+        if (data.categoryId == null) return null;
+        const category = await manager.findOneBy(FinanceCategory, { id: data.categoryId, workspaceId, kind: data.kind });
+        if (!category) throw new BadRequestException('Choose a category from this workspace matching the record kind');
+        return category;
+    }
+
+    private categorizedView<T extends FinanceEntry | RecurringTemplate>(record: T) {
+        const { category, ...fields } = record;
+        return { ...fields, categoryId: record.categoryId ?? null, categoryName: category?.name ?? null };
+    }
+
+    private cents(amount: number) {
+        const cents = Math.round(amount * 100);
+        if (!Number.isFinite(amount) || amount < 0 || amount > Number.MAX_SAFE_INTEGER / 100 ||
+            !Number.isSafeInteger(cents) || amount !== cents / 100) {
+            throw new BadRequestException('Amounts must be nonnegative supported numbers with at most two decimal places');
+        }
+        return cents;
+    }
+
+    private sumCents(amounts: number[]) {
+        const sum = amounts.reduce((total, amount) => total + this.cents(amount), 0);
+        if (!Number.isSafeInteger(sum)) throw new BadRequestException('Allocation total exceeds the supported amount');
+        return sum;
+    }
+
+    private async templateCategories(manager: EntityManager, template: RecurringTemplate, validate = false) {
+        const allocations = template.categoryAllocations ?? [];
+        if (!Array.isArray(allocations)) throw new BadRequestException('Category allocations must be an array');
+        const ids = new Set<string | null>();
+        for (const allocation of allocations) {
+            if (allocation.categoryId === undefined || ids.has(allocation.categoryId)) {
+                throw new BadRequestException('Category allocations require unique category IDs including Uncategorized');
+            }
+            ids.add(allocation.categoryId);
+            const category = await this.validateCategory(manager, template.workspaceId, { kind: template.kind, categoryId: allocation.categoryId });
+            allocation.categoryName = category?.name ?? null;
+            if (validate) {
+                if (this.cents(allocation.amount) <= 0) throw new BadRequestException('Category allocation amounts must be positive');
+                if (allocation.defaultPartialAmount !== undefined) this.cents(allocation.defaultPartialAmount);
+                if (template.defaultPaymentStatus === 'partial' && allocation.defaultPartialAmount === undefined) {
+                    throw new BadRequestException('Partial split templates require a default partial amount for every category');
+                }
+            }
+        }
+        if (validate && allocations.length) {
+            if (template.defaultPaymentStatus === 'partial' &&
+                this.sumCents(allocations.map(item => item.defaultPartialAmount!)) !== this.cents(template.defaultPartialAmount)) {
+                throw new BadRequestException('Category default partial amounts must sum to the template default partial amount');
+            }
+            if (template.defaultPaymentStatus === 'partial' &&
+                !allocations.some(item => item.defaultPartialAmount! < item.amount)) {
+                throw new BadRequestException('Partial split defaults require at least one underpaid category');
+            }
+        }
+        template.categoryAllocations = allocations;
+        return this.categorizedView(template);
+    }
 
     private async workspace(manager: EntityManager, workspaceId: string, ownerId: string, lock = false) {
         return workspaceAccess(manager, workspaceId, ownerId, lock);
@@ -39,15 +173,23 @@ export class FinanceService {
         ]);
         const overridden = new Set(allotments.map(row => `${row.templateId}:${row.cycleStart}`));
         return [
-            ...entries.filter(entry => !overridden.has(`${entry.recurringTemplateId}:${entry.recurringCycleStart}`)),
-            ...allotments.filter(row => kinds.includes(row.kind) && row.actualAmount > 0).map(row => ({
-                id: row.id, workspaceId, name: row.name, kind: row.kind, amount: row.actualAmount,
+            ...entries.filter(entry => !overridden.has(`${entry.recurringTemplateId}:${entry.recurringCycleStart}`)).map(entry => this.categorizedView(entry)),
+            ...allotments.filter(row => kinds.includes(row.kind)).flatMap(row => {
+                const allocations = row.categoryAllocations?.length ? row.categoryAllocations : [{
+                    categoryId: row.categoryId ?? null, categoryName: row.categoryName ?? null,
+                    allottedAmount: row.amount, actualAmount: row.actualAmount,
+                }];
+                return allocations.filter(item => item.actualAmount > 0).map(item => ({
+                id: row.categoryAllocations?.length ? `${row.id}:${item.categoryId ?? 'uncategorized'}` : row.id,
+                workspaceId, name: row.name, kind: row.kind, amount: item.actualAmount,
                 budgetGroup: row.budgetGroup, notes: row.notes, date: row.cycleStart,
+                categoryId: item.categoryId, categoryName: item.categoryName,
                 recurringTemplateId: row.templateId, recurringCycleStart: row.cycleStart,
                 isRecurringAllotment: true as const,
-                recurringStatus: row.actualAmount >= row.amount ? 'paid' as const : 'partial' as const,
-                recurringAllottedAmount: row.amount,
-            })),
+                recurringStatus: item.actualAmount >= item.allottedAmount ? 'paid' as const : 'partial' as const,
+                recurringAllottedAmount: item.allottedAmount,
+            }));
+            }),
         ].sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id));
     }
 
@@ -78,9 +220,12 @@ export class FinanceService {
             const { workspace, access } = await this.workspace(manager, workspaceId, ownerId, true);
             requireAccess(access, dto.kind, 'add');
             this.validateGroup(workspace, dto);
+            const category = await this.validateCategory(manager, workspaceId, dto);
             const entry = manager.create(FinanceEntry, dto);
             entry.workspaceId = workspaceId;
-            return manager.save(FinanceEntry, entry);
+            entry.categoryId = dto.categoryId ?? null;
+            entry.category = category;
+            return this.categorizedView(await manager.save(FinanceEntry, entry));
         });
     }
 
@@ -96,7 +241,8 @@ export class FinanceService {
             }
             manager.merge(FinanceEntry, entry, dto);
             this.validateGroup(workspace, entry);
-            return manager.save(FinanceEntry, entry);
+            entry.category = await this.validateCategory(manager, workspaceId, entry);
+            return this.categorizedView(await manager.save(FinanceEntry, entry));
         });
     }
 
@@ -120,7 +266,7 @@ export class FinanceService {
             manager.find(RecurringTemplate, { where: { workspaceId }, order: { name: 'ASC', id: 'ASC' } }),
             manager.find(RecurringApplication, { where: { workspaceId }, select: { templateId: true, cycleStart: true } }),
         ]);
-        return { templates, applications };
+        return { templates: await Promise.all(templates.map(template => this.templateCategories(manager, template))), applications };
     }
 
     async createTemplate(workspaceId: string, ownerId: string, dto: CreateRecurringTemplateDto) {
@@ -128,10 +274,14 @@ export class FinanceService {
             const { workspace, access } = await this.workspace(manager, workspaceId, ownerId, true);
             requireAccess(access, 'recurring', 'add');
             this.validateGroup(workspace, dto);
+            const category = await this.validateCategory(manager, workspaceId, dto);
             const template = manager.create(RecurringTemplate, dto);
             template.workspaceId = workspaceId;
+            template.categoryId = dto.categoryId ?? null;
+            template.category = category;
             this.setTemplateDefaults(template, dto);
-            return manager.save(RecurringTemplate, template);
+            await this.templateCategories(manager, template, true);
+            return this.categorizedView(await manager.save(RecurringTemplate, template));
         });
     }
 
@@ -142,10 +292,18 @@ export class FinanceService {
             const template = await manager.findOneBy(RecurringTemplate, { id, workspaceId });
             if (!template) throw new NotFoundException('Recurring item not found');
             manager.merge(RecurringTemplate, template, dto);
+            if (dto.categoryAllocations !== undefined) {
+                template.categoryAllocations = dto.categoryAllocations.map(item => ({
+                    categoryId: item.categoryId, amount: item.amount,
+                    ...(item.defaultPartialAmount === undefined ? {} : { defaultPartialAmount: item.defaultPartialAmount }),
+                }));
+            }
+            template.category = await this.validateCategory(manager, workspaceId, template);
             this.setTemplateDefaults(template, dto);
+            await this.templateCategories(manager, template, true);
             // Invalid old groups can still be paused after a workspace rule change.
             if (template.isActive) this.validateGroup(workspace, template);
-            return manager.save(RecurringTemplate, template);
+            return this.categorizedView(await manager.save(RecurringTemplate, template));
         });
     }
 
@@ -160,10 +318,15 @@ export class FinanceService {
     }
 
     private setTemplateDefaults(template: RecurringTemplate, dto: UpdateRecurringTemplateDto) {
+        if (template.categoryAllocations?.length) {
+            template.amount = this.sumCents(template.categoryAllocations.map(item => item.amount)) / 100;
+        }
         const status = dto.defaultPaymentStatus ?? template.defaultPaymentStatus ?? 'unpaid';
         const partialAmount = dto.defaultPartialAmount ?? (status === 'partial' ? template.defaultPartialAmount ?? 0 : 0);
-        if (status === 'partial' && (partialAmount <= 0 || partialAmount >= template.amount)) {
-            throw new BadRequestException('Default partial amount must be greater than zero and below the allotted maximum');
+        this.cents(template.amount);
+        this.cents(partialAmount);
+        if (status === 'partial' && (partialAmount <= 0 || (!template.categoryAllocations?.length && partialAmount >= template.amount))) {
+            throw new BadRequestException('Default partial amount must be positive; unsplit defaults must be below the allotted maximum');
         }
         if (status !== 'partial' && partialAmount !== 0) {
             throw new BadRequestException('A default partial amount is only allowed for partial status');
@@ -176,6 +339,8 @@ export class FinanceService {
         return {
             id: row.templateId, name: row.name, kind: row.kind, budgetGroup: row.budgetGroup,
             notes: row.notes, allottedAmount: row.amount, actualAmount: row.actualAmount,
+            categoryId: row.categoryId ?? null, categoryName: row.categoryName ?? null,
+            categoryAllocations: row.categoryAllocations ?? [],
             appliedAmount: row.appliedAmount ?? undefined, cycleStart: row.cycleStart,
         };
     }
@@ -200,14 +365,14 @@ export class FinanceService {
             order: { cycleStart: 'DESC', name: 'ASC', id: 'ASC' },
         });
         const items = new Map<string, {
-            id: string; name: string; kind: FinanceKind;
+            id: string; name: string; kind: FinanceKind; categoryId: string | null; categoryName: string | null;
             currentActual: number; totalActual: number; totalAllotted: number; priorOutstanding: number;
             outstandingCycles: (ReturnType<FinanceService['allotmentView']> & { remaining: number })[];
         }>();
         for (const row of rows) {
             let item = items.get(row.templateId);
             if (!item) {
-                item = { id: row.templateId, name: row.name, kind: row.kind, currentActual: 0, totalActual: 0, totalAllotted: 0, priorOutstanding: 0, outstandingCycles: [] };
+                item = { id: row.templateId, name: row.name, kind: row.kind, categoryId: row.categoryId ?? null, categoryName: row.categoryName ?? null, currentActual: 0, totalActual: 0, totalAllotted: 0, priorOutstanding: 0, outstandingCycles: [] };
                 items.set(row.templateId, item);
             }
             const actualCents = Math.round(row.actualAmount * 100);
@@ -216,7 +381,9 @@ export class FinanceService {
             item.totalAllotted += allottedCents;
             if (row.cycleStart === cycleStart) item.currentActual += actualCents;
             else {
-                const remaining = Math.max(0, allottedCents - actualCents);
+                const remaining = row.categoryAllocations?.length
+                    ? this.sumCents(row.categoryAllocations.map(item => Math.max(0, (this.cents(item.allottedAmount) - this.cents(item.actualAmount)) / 100)))
+                    : Math.max(0, allottedCents - actualCents);
                 item.priorOutstanding += remaining;
                 if (remaining > 0) item.outstandingCycles.push({ ...this.allotmentView(row), remaining: remaining / 100 });
             }
@@ -240,11 +407,22 @@ export class FinanceService {
             ]);
             const existing = new Set(rows.map(row => row.templateId));
             const pending = templates.filter(template => !existing.has(template.id));
-            for (const template of pending) this.validateGroup(workspace, template);
+            for (const template of pending) {
+                this.validateGroup(workspace, template);
+                await this.validateCategory(manager, workspaceId, template);
+                await this.templateCategories(manager, template, true);
+            }
             for (const template of pending) {
                 const { name, kind, amount, budgetGroup, notes } = template;
                 rows.push(await manager.save(RecurringAllotment, manager.create(RecurringAllotment, {
                     workspaceId, templateId: template.id, cycleStart, name, kind, amount, budgetGroup, notes,
+                    categoryId: template.categoryId ?? null, categoryName: template.category?.name ?? null,
+                    categoryAllocations: template.categoryAllocations.map(item => ({
+                        categoryId: item.categoryId, categoryName: item.categoryName ?? null,
+                        allottedAmount: item.amount,
+                        actualAmount: template.defaultPaymentStatus === 'paid' ? item.amount
+                            : template.defaultPaymentStatus === 'partial' ? item.defaultPartialAmount! : 0,
+                    })),
                     actualAmount: template.defaultPaymentStatus === 'paid' ? amount
                         : template.defaultPaymentStatus === 'partial' ? template.defaultPartialAmount : 0,
                     appliedAmount: null,
@@ -260,6 +438,64 @@ export class FinanceService {
             requireAccess(access, 'recurring', 'edit');
             const row = await manager.findOneBy(RecurringAllotment, { workspaceId, templateId, cycleStart: dto.cycleStart });
             if (!row) throw new NotFoundException('Recurring allotment not found');
+            this.cents(dto.actualAmount);
+            const allocations = row.categoryAllocations ?? [];
+            const payments = dto.categoryPayments;
+            if (dto.categoryAllocations !== undefined) {
+                const conversion = dto.categoryAllocations;
+                if (payments !== undefined || !Array.isArray(conversion) || !conversion.length) {
+                    throw new BadRequestException('Allocation edits require a nonempty array without category payments');
+                }
+                if (this.cents(dto.actualAmount) !== this.cents(row.actualAmount) ||
+                    this.sumCents(conversion.map(item => item.actualAmount)) !== this.cents(row.actualAmount)) {
+                    throw new ConflictException('Allocation edits must preserve the current paid total; reload the allotment');
+                }
+                const allottedAmount = this.sumCents(conversion.map(item => item.allottedAmount)) / 100;
+                const ids = new Set<string | null>();
+                const converted = [];
+                for (const item of conversion) {
+                    if (item.categoryId === undefined || ids.has(item.categoryId) || this.cents(item.allottedAmount) <= 0) {
+                        throw new BadRequestException('Allocation edits require unique categories and positive allotted amounts');
+                    }
+                    ids.add(item.categoryId);
+                    const existing = allocations.find(allocation => allocation.categoryId === item.categoryId);
+                    const category = existing ? null : await this.validateCategory(manager, workspaceId, { kind: row.kind, categoryId: item.categoryId });
+                    converted.push({ categoryId: item.categoryId, categoryName: existing ? existing.categoryName : category?.name ?? null,
+                        allottedAmount: item.allottedAmount, actualAmount: item.actualAmount });
+                }
+                const changed = row.amount !== allottedAmount || allocations.length !== converted.length ||
+                    converted.some(item => !allocations.some(old => old.categoryId === item.categoryId &&
+                        old.allottedAmount === item.allottedAmount && old.actualAmount === item.actualAmount));
+                row.amount = allottedAmount;
+                row.categoryAllocations = converted;
+                if (changed) {
+                    row.appliedAmount = null;
+                    row.appliedCategoryPayments = null;
+                }
+            } else if (allocations.length) {
+                if (!Array.isArray(payments) || payments.length !== allocations.length) {
+                    throw new BadRequestException('Split allotments require exact manual category payments');
+                }
+                const ids = new Set<string | null>();
+                for (const payment of payments) {
+                    if (ids.has(payment.categoryId) || !allocations.some(item => item.categoryId === payment.categoryId)) {
+                        throw new BadRequestException('Duplicate or unknown category payment');
+                    }
+                    ids.add(payment.categoryId);
+                    this.cents(payment.actualAmount);
+                }
+                if (this.sumCents(payments.map(item => item.actualAmount)) !== this.cents(dto.actualAmount)) {
+                    throw new BadRequestException('Category payments must sum to the actual amount');
+                }
+                row.categoryAllocations = allocations.map(item => ({
+                    ...item, actualAmount: payments.find(payment => payment.categoryId === item.categoryId)!.actualAmount,
+                }));
+                if (allocations.some((item, index) => item.actualAmount !== row.categoryAllocations[index].actualAmount)) {
+                    row.appliedAmount = null;
+                }
+            } else if (payments !== undefined && (!Array.isArray(payments) || payments.length)) {
+                throw new BadRequestException('Unsplit allotments do not accept category payments');
+            }
             row.actualAmount = dto.actualAmount;
             await manager.save(RecurringAllotment, row);
             const rows = await manager.find(RecurringAllotment, { where: { workspaceId, cycleStart: dto.cycleStart } });
@@ -272,9 +508,18 @@ export class FinanceService {
             const { access } = await this.workspace(manager, workspaceId, userId, true);
             requireAccess(access, 'recurring', 'edit');
             const rows = await manager.find(RecurringAllotment, { where: { workspaceId, cycleStart } });
-            const eligible = rows.filter(row => row.actualAmount >= row.amount && row.appliedAmount !== row.actualAmount);
+            const payments = (row: RecurringAllotment) => (row.categoryAllocations ?? []).map(item => ({
+                categoryId: item.categoryId, actualAmount: item.actualAmount,
+            })).sort((a, b) => (a.categoryId ?? '').localeCompare(b.categoryId ?? ''));
+            const eligible = rows.filter(row => {
+                const split = !!row.categoryAllocations?.length;
+                const paid = split ? row.categoryAllocations.every(item => item.actualAmount >= item.allottedAmount) : row.actualAmount >= row.amount;
+                return paid && (row.appliedAmount !== row.actualAmount ||
+                    (split && JSON.stringify(row.appliedCategoryPayments) !== JSON.stringify(payments(row))));
+            });
             for (const row of eligible) {
                 row.appliedAmount = row.actualAmount;
+                row.appliedCategoryPayments = row.categoryAllocations?.length ? payments(row) : null;
                 await manager.save(RecurringAllotment, row);
             }
             return { allotments: rows.map(row => this.allotmentView(row)), count: eligible.length };
@@ -298,11 +543,17 @@ export class FinanceService {
             for (const template of pending) {
                 requireAccess(access, template.kind, 'add');
                 this.validateGroup(workspace, template);
+                await this.validateCategory(manager, workspaceId, template);
+                await this.templateCategories(manager, template, true);
             }
             for (const template of pending) {
                 const { name, kind, amount, budgetGroup, notes } = template;
-                await manager.save(FinanceEntry, manager.create(FinanceEntry, {
-                    workspaceId, name, kind, amount, budgetGroup, notes,
+                const allocations = template.categoryAllocations.length ? template.categoryAllocations : [{
+                    categoryId: template.categoryId ?? null, amount,
+                }];
+                for (const allocation of allocations) await manager.save(FinanceEntry, manager.create(FinanceEntry, {
+                    workspaceId, name, kind, budgetGroup, notes,
+                    categoryId: allocation.categoryId, amount: allocation.amount,
                     date: cycleStart, recurringTemplateId: template.id, recurringCycleStart: cycleStart,
                 }));
                 await manager.save(RecurringApplication, manager.create(RecurringApplication, {

@@ -203,6 +203,8 @@ these scripts against the `public` schema in order:
 5. [Recurring allotments](src/database/recurring-allotments.sql).
 6. [Recurring template defaults](src/database/recurring-template-defaults.sql).
 7. [Personal salary calculator settings](src/database/salary-preferences.sql).
+8. [Finance categories](src/database/finance-categories.sql).
+9. [Recurring category allocations](src/database/recurring-category-allocations.sql).
 
 Alternatively, apply them using the non-pooling database connection. Verify
 the project matches the backend's configured connection before executing SQL.
@@ -449,6 +451,127 @@ workspace records.
 | POST | `/recurring` | Create a monthly template |
 | PATCH / DELETE | `/recurring/:id` | Edit, pause/resume, or delete a template |
 | POST | `/recurring/generate` | Apply missing templates for `{ cycleStart: "YYYY-MM-DD" }` |
+
+## Finance categories
+
+### Split recurring contributions (manual payments)
+
+Apply `src/database/recurring-category-allocations.sql` after finance categories
+and recurring template defaults. It is rerunnable and adds empty JSON arrays to
+legacy records without migrating or prorating any existing actuals.
+Rerun this script when upgrading: it also replaces the legacy partial-default
+constraint so split member overpayments are not capped by the parent allotment.
+
+Template create/update accepts optional `categoryAllocations`:
+`[{ categoryId: string | null, amount: number, defaultPartialAmount?: number }]`.
+Responses additionally include server-resolved `categoryName: string | null`.
+IDs must be unique, including `null` (Uncategorized), and belong to the same
+workspace and kind. Each amount is positive, supported, and precise to cents;
+the server derives parent `amount` from their sum, ignoring a supplied parent
+amount; parent amount may be omitted when a nonempty array is supplied.
+Omitted arrays preserve existing
+allocations on update; `[]` uses the legacy single-category behavior.
+Paid defaults initialize each full amount, unpaid defaults initialize zero.
+Partial defaults require every row's explicit nonnegative supported amount, summing
+exactly to parent `defaultPartialAmount`, which remains greater than zero and
+supported to cents. At least one category must remain underpaid; defaults cannot
+be all zero or have every category fully paid. A member's default partial amount
+may exceed that member's allotment, and the combined actual may equal or exceed
+the derived total while another member is underpaid. Ordinary unsplit partial
+defaults still must be below their parent allotment.
+No automatic splitting of partial amounts occurs.
+
+Allotment responses add snapshot `categoryAllocations`:
+`[{ categoryId, categoryName, allottedAmount, actualAmount }]`.
+PATCH `/recurring/allotments/:templateId` accepts
+`{ cycleStart, actualAmount, categoryPayments?: [{ categoryId, actualAmount }] }`.
+Split snapshots require exactly one payment for every snapshot category;
+duplicate, unknown, or missing IDs are rejected. Nonnegative, cent-precise,
+supported payments must sum exactly to parent actuals; overpayments are retained.
+Unsplit snapshots retain legacy total updates and accept only omitted/empty
+category payments.
+
+An existing unsplit or split snapshot may instead have its allocations explicitly
+set or edited with PATCH
+`{ cycleStart, actualAmount, categoryAllocations:
+[{ categoryId: string | null, allottedAmount: number, actualAmount: number }] }`.
+The nonempty array requires unique categories (including Uncategorized),
+positive supported cent-precise allotted amounts, and nonnegative supported
+actuals totaling the **current persisted**
+parent actual amount. Body `actualAmount` must also equal that current amount,
+including zero or excess. Stale totals return 409; reload before retrying.
+Allocation edits and `categoryPayments` cannot appear together. The server derives
+and updates parent `allottedAmount` from the category allotments, allowing increases
+or decreases independently of the former parent allotment. Existing category IDs
+retain their snapshot names, even after rename or deletion; newly added category
+IDs must be live and match workspace/kind and use their current names.
+Explicit edits support historical cycles with Recurring Edit permission, preserve
+parent name/kind/date/budget group and actual money, and invalidate confirmation
+when identities, allotted amounts, or category actuals change. Identical edits
+(including row reordering) preserve confirmation. Edits are never inferred from
+live templates and never update other cycles.
+
+Canonical finance entries project one uniquely identified entry per positive
+category actual, with category snapshot names, per-row `amount`,
+`recurringAllottedAmount`, and `recurringStatus`; no aggregate entry is emitted.
+Balances and history count actual money once. History outstanding sums each
+category's positive remaining dues, so overpayment cannot hide another member's
+dues. Apply requires every split allocation fully paid and tracks the confirmed
+payment distribution as well as the total: redistribution at an unchanged total
+can be confirmed once without creating entries or duplicating money.
+
+Renames resolve live template names but do not rewrite snapshots. Deletion
+merges the removed live allocation into a unique Uncategorized allocation,
+retaining all allotted and default partial amounts; historical IDs, names,
+actuals, and unsplit snapshots remain unchanged.
+
+Before deploying, apply `src/database/finance-categories.sql` after the finance
+and recurring allotments scripts. This exact additive SQL migration is safe to
+rerun; existing records remain uncategorized (`categoryId: null`). Do not rerun
+the initial finance schema or enable production synchronization. Development
+synchronization creates the entity columns and foreign keys; apply this script
+also to create the case-insensitive expression unique index.
+
+All paths below are prefixed with `/workspace/:workspaceId/finance` and return
+the existing `ApiResponse` envelope:
+
+| Method | Path | Request / response data |
+| --- | --- | --- |
+| GET | `/categories` | Array of `{ id, name, kind }` |
+| POST | `/categories` | `{ name, kind }` → `{ id, name, kind }` |
+| PATCH | `/categories/:id` | `{ name }` → `{ id, name, kind }`; kind is immutable |
+| DELETE | `/categories/:id` | `{ id }` |
+
+`kind` is `income`, `expense`, or `savings`. Names are trimmed, nonempty, at most
+100 characters, and unique case-insensitively within each workspace/kind
+(duplicates return 409). Category mutations require the corresponding kind's
+Add/Edit/Delete permission. Listing includes kinds with View permission; users
+with Recurring View may list all three kinds for template selection. No new
+permission module is introduced.
+
+Entry and recurring template create/update bodies accept optional nullable UUID
+`categoryId`. Omission preserves an existing selection on updates; `null` clears
+it. The category must belong to the same workspace and match the final record
+kind (including kind changes), otherwise the API returns 400. Legacy requests
+without a category remain supported. Entries and templates return nullable
+`categoryId` and `categoryName`, resolving the current category name. No category
+relation object is exposed.
+
+Recurring allotments snapshot both category fields when first created; template
+edits and category renames never rewrite historical snapshots. Allotment lists,
+history (including outstanding cycles), and projected canonical recurring actual
+finance records include these fields. The legacy generation endpoint also copies
+the template category ID to generated entries. Deleting a category sets category
+foreign keys on ordinary entries and templates to null without deleting any
+records. Allotment snapshot `categoryId` is intentionally not a foreign key:
+historical allotments and canonical actual projections retain both their original
+`categoryId` and `categoryName`, even after category deletion. Clients can display null names
+as “Uncategorized”.
+
+Focused tests: `npm test -- src/finance/finance.dto.spec.ts src/finance/finance.service.spec.ts`.
+The opt-in PostgreSQL suite (`src/finance/finance.postgres.spec.ts`) additionally
+tests migration reruns, database uniqueness, and deletion retention; run it only
+against an explicitly configured disposable `FINANCE_TEST_DATABASE_URL`.
 
 ## Workspace members (Phase 1)
 
