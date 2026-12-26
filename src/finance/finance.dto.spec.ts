@@ -1,11 +1,49 @@
 import 'reflect-metadata';
 import { BadRequestException, ValidationPipe } from '@nestjs/common';
 import { CreateFinanceCategoryDto, UpdateFinanceCategoryDto, CreateFinanceEntryDto, CreateRecurringTemplateDto, GenerateRecurringDto, RecurringAllotmentsQueryDto, UpdateFinanceEntryDto, UpdateRecurringActualDto, UpdateRecurringTemplateDto } from './finance.dto.js';
+import { CreateTravelTripDto, UpdateTravelTripDto } from './finance.dto.js';
+import { randomUUID } from 'node:crypto';
 
 describe('Finance request contracts', () => {
     const pipe = new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true });
     const entry = { name: ' Groceries ', kind: 'expense', amount: '123.45', budgetGroup: 'needs', date: '2026-12-11', notes: '' };
     const validate = (value: object, metatype = CreateFinanceEntryDto) => pipe.transform(value, { type: 'body', metatype });
+
+    it('validates trip fields and nullable updates without exposing currency or workspace IDs', async () => {
+        const trip = { name: ' Vacation ', destination: ' Goa ', startDate: '2026-12-01', endDate: null, budget: '100.15' };
+        await expect(pipe.transform(trip, { type: 'body', metatype: CreateTravelTripDto }))
+            .resolves.toMatchObject({ name: 'Vacation', destination: 'Goa', endDate: null, budget: 100.15 });
+        await expect(pipe.transform({ budget: null, startDate: null }, { type: 'body', metatype: UpdateTravelTripDto }))
+            .resolves.toMatchObject({ budget: null, startDate: null });
+        for (const fields of [
+            { name: ' ' }, { destination: null }, { name: 'a'.repeat(101) }, { destination: 'a'.repeat(201) },
+            { startDate: '2026-02-30' }, { endDate: '2026-12-01T00:00:00Z' }, { budget: -1 },
+            { budget: 0.001 }, { currency: 'USD' }, { workspaceId: randomUUID() },
+        ]) {
+            await expect(pipe.transform({ ...trip, ...fields }, { type: 'body', metatype: CreateTravelTripDto })).rejects.toBeInstanceOf(BadRequestException);
+        }
+        await expect(pipe.transform({ name: null }, { type: 'body', metatype: UpdateTravelTripDto })).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('validates nested travel splits and rejects travel fields on recurring payloads', async () => {
+        const id = randomUUID();
+        const split = { paidByUserId: id, shares: [{ userId: id, amount: 123.45 }] };
+        await expect(validate({ ...entry, tripId: id, travelSplit: split })).resolves.toMatchObject({ tripId: id, travelSplit: split });
+        await expect(validate({ tripId: null, travelSplit: null }, UpdateFinanceEntryDto)).resolves.toMatchObject({ tripId: null, travelSplit: null });
+        for (const travelSplit of [
+            [], 'bad', {}, { ...split, paidByUserId: 'bad' }, { ...split, shares: [] },
+            { ...split, shares: [{ userId: id, amount: -1 }] }, { ...split, shares: [{ userId: id, amount: 1.001 }] },
+            { ...split, shares: [{ amount: 123.45 }] }, { ...split, shares: [{ userId: id, amount: '123.45' }] },
+            { ...split, shares: [{ userId: id, amount: 123.45, name: 'Spoof' }] },
+        ]) {
+            await expect(validate({ ...entry, tripId: id, travelSplit })).rejects.toBeInstanceOf(BadRequestException);
+        }
+        await expect(validate({ ...entry, tripId: 'bad' })).rejects.toBeInstanceOf(BadRequestException);
+        for (const metatype of [CreateRecurringTemplateDto, UpdateRecurringTemplateDto, UpdateRecurringActualDto]) {
+            await expect(pipe.transform({ ...entry, cycleStart: entry.date, actualAmount: 100, tripId: id, travelSplit: split },
+                { type: 'body', metatype })).rejects.toBeInstanceOf(BadRequestException);
+        }
+    });
 
     it('allows omitted or ignored parent amounts only when nonempty template allocations are supplied', async () => {
         const input = { name: 'Members', kind: 'expense', budgetGroup: 'needs', categoryAllocations: [{ categoryId: null, amount: 10.15 }] };
@@ -59,6 +97,28 @@ describe('Finance request contracts', () => {
         await expect(pipe.transform({ name: 'Meals', kind: 'income' }, { type: 'body', metatype: UpdateFinanceCategoryDto })).rejects.toBeInstanceOf(BadRequestException);
     });
 
+    it('accepts optional boolean travel flags and flag-only category patches without injecting defaults', async () => {
+        const category = { name: 'Holiday', kind: 'expense' };
+        for (const isTravel of [true, false]) {
+            await expect(pipe.transform({ ...category, isTravel }, { type: 'body', metatype: CreateFinanceCategoryDto }))
+                .resolves.toMatchObject({ ...category, isTravel });
+            await expect(pipe.transform({ isTravel }, { type: 'body', metatype: UpdateFinanceCategoryDto }))
+                .resolves.toMatchObject({ isTravel });
+        }
+        const patch = await pipe.transform({ name: 'Meals' }, { type: 'body', metatype: UpdateFinanceCategoryDto });
+        expect(patch.isTravel).toBeUndefined();
+        await expect(pipe.transform({ kind: 'expense' }, { type: 'body', metatype: CreateFinanceCategoryDto }))
+            .rejects.toBeInstanceOf(BadRequestException);
+        await expect(pipe.transform({ name: null }, { type: 'body', metatype: UpdateFinanceCategoryDto }))
+            .rejects.toBeInstanceOf(BadRequestException);
+        for (const metatype of [CreateFinanceCategoryDto, UpdateFinanceCategoryDto]) {
+            for (const isTravel of [null, 'true', 'false', 0, 1]) {
+                await expect(pipe.transform({ ...(metatype === CreateFinanceCategoryDto ? category : {}), isTravel }, { type: 'body', metatype }))
+                    .rejects.toBeInstanceOf(BadRequestException);
+            }
+        }
+    });
+
     it('accepts nullable or omitted categories but validates category identifiers and rejects client display names', async () => {
         for (const metatype of [CreateFinanceEntryDto, CreateRecurringTemplateDto, UpdateFinanceEntryDto, UpdateRecurringTemplateDto]) {
             const data = metatype === CreateFinanceEntryDto ? entry : metatype === CreateRecurringTemplateDto ? { name: 'Food', kind: 'expense', amount: 100, budgetGroup: 'needs' } : {};
@@ -70,6 +130,22 @@ describe('Finance request contracts', () => {
 
     it('accepts the form payload, normalizing amount and name', async () => {
         await expect(validate(entry)).resolves.toMatchObject({ name: 'Groceries', amount: 123.45, date: '2026-12-11' });
+    });
+
+    it('rejects omitted mandatory entry fields and reports their names', async () => {
+        for (const field of ['name', 'kind', 'amount', 'budgetGroup', 'date'] as const) {
+            const input = { ...entry, [field]: undefined };
+            try {
+                await validate(input);
+                throw new Error(`Missing ${field} was accepted`);
+            } catch (error) {
+                expect(error).toBeInstanceOf(BadRequestException);
+                if (!(error instanceof BadRequestException)) throw error;
+                const response = error.getResponse();
+                expect(response).toMatchObject({ message: expect.arrayContaining([expect.stringContaining(field)]) });
+            }
+        }
+        await expect(validate({ ...entry, name: '   ' })).rejects.toBeInstanceOf(BadRequestException);
     });
 
     it.each([0, -1, 1.234, '', true, null, 'NaN', Number.MAX_SAFE_INTEGER])('rejects invalid amounts %s', async (amount) => {

@@ -4,11 +4,42 @@ import type { AuthenticatedUser } from '../@types/authenticated-user.js';
 import { successResponse } from '../common/response/api-response.js';
 import { CreateFinanceCategoryDto, UpdateFinanceCategoryDto, CreateFinanceEntryDto, CreateRecurringTemplateDto, FinanceBalanceQueryDto, GenerateRecurringDto, RecurringAllotmentsQueryDto, RecurringCycleDto, UpdateFinanceEntryDto, UpdateRecurringActualDto, UpdateRecurringTemplateDto } from './finance.dto.js';
 import { FinanceService } from './finance.service.js';
+import { CreateTravelTripDto, UpdateTravelTripDto } from './finance.dto.js';
 
 @Controller('workspace/:workspaceId/finance')
 @UseGuards(JwtGaurd)
 export class FinanceController {
     constructor(@Inject(FinanceService) private readonly finance: FinanceService) {}
+
+    @Get('travelers')
+    async travelers(@Param('workspaceId', ParseUUIDPipe) workspaceId: string, @Req() req: AuthenticatedUser) {
+        return successResponse(await this.finance.travelers(workspaceId, req.userId), 'Travelers retrieved successfully');
+    }
+
+    @Get('trips')
+    async trips(@Param('workspaceId', ParseUUIDPipe) workspaceId: string, @Req() req: AuthenticatedUser) {
+        return successResponse(await this.finance.trips(workspaceId, req.userId), 'Trips retrieved successfully');
+    }
+
+    @Get('trips/:id')
+    async trip(@Param('workspaceId', ParseUUIDPipe) workspaceId: string, @Param('id', ParseUUIDPipe) id: string, @Req() req: AuthenticatedUser) {
+        return successResponse(await this.finance.trip(workspaceId, req.userId, id), 'Trip retrieved successfully');
+    }
+
+    @Post('trips')
+    async createTrip(@Param('workspaceId', ParseUUIDPipe) workspaceId: string, @Req() req: AuthenticatedUser, @Body() dto: CreateTravelTripDto) {
+        return successResponse(await this.finance.createTrip(workspaceId, req.userId, dto), 'Trip created successfully');
+    }
+
+    @Patch('trips/:id')
+    async updateTrip(@Param('workspaceId', ParseUUIDPipe) workspaceId: string, @Param('id', ParseUUIDPipe) id: string, @Req() req: AuthenticatedUser, @Body() dto: UpdateTravelTripDto) {
+        return successResponse(await this.finance.updateTrip(workspaceId, req.userId, id, dto), 'Trip updated successfully');
+    }
+
+    @Delete('trips/:id')
+    async deleteTrip(@Param('workspaceId', ParseUUIDPipe) workspaceId: string, @Param('id', ParseUUIDPipe) id: string, @Req() req: AuthenticatedUser) {
+        return successResponse(await this.finance.deleteTrip(workspaceId, req.userId, id), 'Trip deleted successfully');
+    }
 
     @Get('categories')
     async categories(@Param('workspaceId', ParseUUIDPipe) workspaceId: string, @Req() req: AuthenticatedUser) {

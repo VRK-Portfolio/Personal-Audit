@@ -1,6 +1,6 @@
 import { OmitType, PartialType } from '@nestjs/mapped-types';
 import { Transform, Type } from 'class-transformer';
-import { IsArray, IsBoolean, IsDateString, IsIn, IsNotEmpty, IsNumber, IsString, IsUUID, Matches, Max, MaxLength, Min, ValidateIf, ValidateNested } from 'class-validator';
+import { ArrayNotEmpty, IsArray, IsBoolean, IsDateString, IsIn, IsNotEmpty, IsNumber, IsObject, IsString, IsUUID, Matches, Max, MaxLength, Min, ValidateIf, ValidateNested } from 'class-validator';
 import { budgetGroups, financeKinds, recurringPaymentStatuses } from './finance.entity.js';
 import type { BudgetGroup, FinanceKind, RecurringPaymentStatus } from './finance.entity.js';
 
@@ -32,20 +32,90 @@ export class FinanceFieldsDto {
     notes?: string;
 }
 
-export class UpdateFinanceCategoryDto {
+export class CreateFinanceCategoryDto {
     @IsString()
     @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
     @IsNotEmpty()
     @MaxLength(100)
     name!: string;
-}
 
-export class CreateFinanceCategoryDto extends UpdateFinanceCategoryDto {
     @IsIn(financeKinds)
     kind!: FinanceKind;
+
+    @ValidateIf((_object, value) => value !== undefined)
+    @IsBoolean()
+    isTravel?: boolean;
 }
 
+export class UpdateFinanceCategoryDto extends PartialType(
+    OmitType(CreateFinanceCategoryDto, ['kind'] as const), { skipNullProperties: false },
+) {}
+
+export class TravelShareDto {
+    @IsUUID()
+    userId!: string;
+
+    @IsNumber({ maxDecimalPlaces: 2 })
+    @Min(0)
+    @Max(Number.MAX_SAFE_INTEGER / 100)
+    amount!: number;
+}
+
+export class TravelSplitDto {
+    @IsUUID()
+    paidByUserId!: string;
+
+    @IsArray()
+    @ArrayNotEmpty()
+    @ValidateNested({ each: true })
+    @Type(() => TravelShareDto)
+    shares!: TravelShareDto[];
+}
+
+export class CreateTravelTripDto {
+    @IsString()
+    @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
+    @IsNotEmpty()
+    @MaxLength(100)
+    name!: string;
+
+    @IsString()
+    @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
+    @IsNotEmpty()
+    @MaxLength(200)
+    destination!: string;
+
+    @ValidateIf((_object, value) => value !== undefined && value !== null)
+    @Matches(/^\d{4}-\d{2}-\d{2}$/)
+    @IsDateString({ strict: true })
+    startDate?: string | null;
+
+    @ValidateIf((_object, value) => value !== undefined && value !== null)
+    @Matches(/^\d{4}-\d{2}-\d{2}$/)
+    @IsDateString({ strict: true })
+    endDate?: string | null;
+
+    @ValidateIf((_object, value) => value !== undefined && value !== null)
+    @Transform(({ value }) => typeof value === 'string' && value.trim() !== '' ? Number(value) : value)
+    @IsNumber({ maxDecimalPlaces: 2 })
+    @Min(0)
+    @Max(Number.MAX_SAFE_INTEGER / 100)
+    budget?: number | null;
+}
+
+export class UpdateTravelTripDto extends PartialType(CreateTravelTripDto, { skipNullProperties: false }) {}
+
 export class CreateFinanceEntryDto extends FinanceFieldsDto {
+    @ValidateIf((_object, value) => value !== undefined && value !== null)
+    @IsUUID()
+    tripId?: string | null;
+
+    @ValidateIf((_object, value) => value !== undefined && value !== null)
+    @IsObject()
+    @ValidateNested()
+    @Type(() => TravelSplitDto)
+    travelSplit?: TravelSplitDto | null;
+
     @Matches(/^\d{4}-\d{2}-\d{2}$/)
     @IsDateString({ strict: true })
     date!: string;

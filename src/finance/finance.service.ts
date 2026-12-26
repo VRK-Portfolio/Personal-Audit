@@ -2,17 +2,147 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { DataSource, EntityManager, In, LessThanOrEqual } from 'typeorm';
 import { Workspace } from '../workspace/entities/workspace.entity.js';
 import { workspaceBudgetGroups } from '../workspace/enum/budget-groups.js';
-import { FinanceCategory, FinanceEntry, financeKinds, RecurringAllotment, RecurringApplication, RecurringTemplate } from './finance.entity.js';
+import { FinanceCategory, FinanceEntry, financeKinds, RecurringAllotment, RecurringApplication, RecurringTemplate, TravelTrip } from './finance.entity.js';
 import type { FinanceKind } from './finance.entity.js';
 import { canAccess, requireAccess, workspaceAccess } from '../workspace/workspace-access.js';
 import type { CreateFinanceCategoryDto, UpdateFinanceCategoryDto, CreateFinanceEntryDto, CreateRecurringTemplateDto, FinanceFieldsDto, UpdateFinanceEntryDto, UpdateRecurringActualDto, UpdateRecurringTemplateDto } from './finance.dto.js';
+import type { CreateTravelTripDto, UpdateTravelTripDto } from './finance.dto.js';
+import { WorkspaceMember } from '../workspace/entities/workspace-member.entity.js';
+import { UserEntity } from '../users/entity/users.entity.js';
 
 @Injectable()
 export class FinanceService {
     constructor(private readonly dataSource: DataSource) {}
 
+    private tripView(trip: TravelTrip) {
+        return { id: trip.id, name: trip.name, destination: trip.destination,
+            startDate: trip.startDate ?? null, endDate: trip.endDate ?? null, budget: trip.budget ?? null };
+    }
+
+    private async travelerIds(manager: EntityManager, workspace: Workspace) {
+        const members = await manager.find(WorkspaceMember, { where: { workspaceId: workspace.id } });
+        return new Set([workspace.ownerId, ...members.map(member => member.userId)]);
+    }
+
+    async travelers(workspaceId: string, userId: string) {
+        const manager = this.dataSource.manager;
+        const { workspace, access } = await this.workspace(manager, workspaceId, userId);
+        requireAccess(access, 'expense', 'view');
+        const ids = await this.travelerIds(manager, workspace);
+        const users = await manager.find(UserEntity, {
+            where: { id: In([...ids]) }, select: { id: true, fullName: true, email: true },
+            order: { fullName: 'ASC', id: 'ASC' },
+        });
+        return users.map(user => ({ id: user.id, name: user.fullName, email: user.email }));
+    }
+
+    async trips(workspaceId: string, userId: string) {
+        const manager = this.dataSource.manager;
+        const { access } = await this.workspace(manager, workspaceId, userId);
+        requireAccess(access, 'expense', 'view');
+        return (await manager.find(TravelTrip, { where: { workspaceId }, order: { name: 'ASC', id: 'ASC' } }))
+            .map(trip => this.tripView(trip));
+    }
+
+    async trip(workspaceId: string, userId: string, id: string) {
+        const manager = this.dataSource.manager;
+        const { access } = await this.workspace(manager, workspaceId, userId);
+        requireAccess(access, 'expense', 'view');
+        const trip = await manager.findOneBy(TravelTrip, { workspaceId, id });
+        if (!trip) throw new NotFoundException('Trip not found');
+        return this.tripView(trip);
+    }
+
+    private validateTrip(trip: TravelTrip) {
+        trip.name = typeof trip.name === 'string' ? trip.name.trim() : '';
+        trip.destination = typeof trip.destination === 'string' ? trip.destination.trim() : '';
+        if (!trip.name || trip.name.length > 100 || !trip.destination || trip.destination.length > 200) {
+            throw new BadRequestException('Trip name and destination are required (maximum 100 and 200 characters)');
+        }
+        if (trip.startDate && trip.endDate && trip.startDate > trip.endDate) {
+            throw new BadRequestException('Trip start date must be on or before end date');
+        }
+        if (trip.budget != null) this.cents(trip.budget);
+    }
+
+    async createTrip(workspaceId: string, userId: string, dto: CreateTravelTripDto) {
+        return this.dataSource.transaction(async manager => {
+            const { access } = await this.workspace(manager, workspaceId, userId, true);
+            requireAccess(access, 'expense', 'add');
+            const trip = manager.create(TravelTrip, dto);
+            trip.workspaceId = workspaceId;
+            trip.startDate = dto.startDate ?? null;
+            trip.endDate = dto.endDate ?? null;
+            trip.budget = dto.budget ?? null;
+            this.validateTrip(trip);
+            return this.tripView(await manager.save(TravelTrip, trip));
+        });
+    }
+
+    async updateTrip(workspaceId: string, userId: string, id: string, dto: UpdateTravelTripDto) {
+        return this.dataSource.transaction(async manager => {
+            const { access } = await this.workspace(manager, workspaceId, userId, true);
+            requireAccess(access, 'expense', 'edit');
+            const trip = await manager.findOneBy(TravelTrip, { workspaceId, id });
+            if (!trip) throw new NotFoundException('Trip not found');
+            manager.merge(TravelTrip, trip, dto);
+            this.validateTrip(trip);
+            return this.tripView(await manager.save(TravelTrip, trip));
+        });
+    }
+
+    async deleteTrip(workspaceId: string, userId: string, id: string) {
+        return this.dataSource.transaction(async manager => {
+            const { access } = await this.workspace(manager, workspaceId, userId, true);
+            requireAccess(access, 'expense', 'delete');
+            const trip = await manager.findOneBy(TravelTrip, { workspaceId, id });
+            if (!trip) throw new NotFoundException('Trip not found');
+            await manager.update(FinanceEntry, { workspaceId, tripId: id }, { tripId: null, travelSplit: null });
+            await manager.delete(TravelTrip, { workspaceId, id });
+            return { id };
+        });
+    }
+
+    private async validateTravel(manager: EntityManager, workspace: Workspace, entry: FinanceEntry, validateParticipants = true) {
+        entry.tripId ??= null;
+        entry.travelSplit ??= null;
+        if (entry.tripId === null) {
+            if (entry.travelSplit !== null) throw new BadRequestException('A travel split requires a trip');
+            return;
+        }
+        if (entry.kind !== 'expense' || entry.recurringTemplateId != null || entry.recurringCycleStart != null) {
+            throw new BadRequestException('Only ordinary expenses can be linked to trips');
+        }
+        if (!await manager.findOneBy(TravelTrip, { id: entry.tripId, workspaceId: workspace.id })) {
+            throw new BadRequestException('Choose a trip from this workspace');
+        }
+        const split = entry.travelSplit;
+        if (split === null) return;
+        const ids = validateParticipants ? await this.travelerIds(manager, workspace) : null;
+        if ((ids && !ids.has(split.paidByUserId)) || !Array.isArray(split.shares) || !split.shares.length) {
+            throw new BadRequestException('Choose a workspace traveler as payer and supply participant shares');
+        }
+        const participants = new Set<string>();
+        for (const share of split.shares) {
+            if (!share || (ids && !ids.has(share.userId)) || participants.has(share.userId)) {
+                throw new BadRequestException('Shares must contain unique workspace travelers');
+            }
+            participants.add(share.userId);
+            this.cents(share.amount);
+        }
+        const total = this.cents(entry.amount);
+        if (total <= 0 || this.sumCents(split.shares.map(share => share.amount)) !== total) {
+            throw new BadRequestException('Travel shares must sum exactly to the positive full expense');
+        }
+    }
+
     private categoryView(category: FinanceCategory) {
-        return { id: category.id, name: category.name, kind: category.kind };
+        return { id: category.id, name: category.name, kind: category.kind, isTravel: category.isTravel ?? false };
+    }
+
+    private validateCategoryTravel(kind: FinanceKind, isTravel: boolean) {
+        if (typeof isTravel !== 'boolean') throw new BadRequestException('Category isTravel must be a boolean');
+        if (isTravel && kind !== 'expense') throw new BadRequestException('Only expense categories can be travel categories');
     }
 
     async categories(workspaceId: string, userId: string) {
@@ -40,9 +170,11 @@ export class FinanceService {
         return this.dataSource.transaction(async manager => {
             const { access } = await this.workspace(manager, workspaceId, userId, true);
             requireAccess(access, dto.kind, 'add');
+            const isTravel = dto.isTravel === undefined ? false : dto.isTravel;
+            this.validateCategoryTravel(dto.kind, isTravel);
             const name = await this.categoryName(manager, workspaceId, dto.kind, dto.name);
             return this.categoryView(await manager.save(FinanceCategory, manager.create(FinanceCategory, {
-                workspaceId, name, kind: dto.kind,
+                workspaceId, name, kind: dto.kind, isTravel,
             })));
         });
     }
@@ -53,7 +185,10 @@ export class FinanceService {
             const category = await manager.findOneBy(FinanceCategory, { id, workspaceId });
             if (!category) throw new NotFoundException('Category not found');
             requireAccess(access, category.kind, 'edit');
-            category.name = await this.categoryName(manager, workspaceId, category.kind, dto.name, id);
+            const isTravel = dto.isTravel === undefined ? (category.isTravel ?? false) : dto.isTravel;
+            this.validateCategoryTravel(category.kind, isTravel);
+            if (dto.name !== undefined) category.name = await this.categoryName(manager, workspaceId, category.kind, dto.name, id);
+            category.isTravel = isTravel;
             return this.categoryView(await manager.save(FinanceCategory, category));
         });
     }
@@ -85,8 +220,11 @@ export class FinanceService {
         });
     }
 
-    private async validateCategory(manager: EntityManager, workspaceId: string, data: Pick<FinanceFieldsDto, 'kind' | 'categoryId'>) {
-        if (data.categoryId == null) return null;
+    private async validateCategory(manager: EntityManager, workspaceId: string, data: Pick<FinanceFieldsDto, 'kind' | 'categoryId'>, required = false) {
+        if (!data.categoryId) {
+            if (required) throw new BadRequestException(`Choose a category for this allotment (${data.kind}). Create a category first if none exist.`);
+            return null;
+        }
         const category = await manager.findOneBy(FinanceCategory, { id: data.categoryId, workspaceId, kind: data.kind });
         if (!category) throw new BadRequestException('Choose a category from this workspace matching the record kind');
         return category;
@@ -94,7 +232,11 @@ export class FinanceService {
 
     private categorizedView<T extends FinanceEntry | RecurringTemplate>(record: T) {
         const { category, ...fields } = record;
-        return { ...fields, categoryId: record.categoryId ?? null, categoryName: category?.name ?? null };
+        return { ...fields, categoryId: record.categoryId ?? null, categoryName: category?.name ?? null,
+            ...(record instanceof FinanceEntry || 'date' in record ? {
+                tripId: (record as FinanceEntry).tripId ?? null,
+                travelSplit: (record as FinanceEntry).travelSplit ?? null,
+            } : {}) };
     }
 
     private cents(amount: number) {
@@ -115,13 +257,16 @@ export class FinanceService {
     private async templateCategories(manager: EntityManager, template: RecurringTemplate, validate = false) {
         const allocations = template.categoryAllocations ?? [];
         if (!Array.isArray(allocations)) throw new BadRequestException('Category allocations must be an array');
+        if (validate && !allocations.length) {
+            template.category = await this.validateCategory(manager, template.workspaceId, template, true);
+        }
         const ids = new Set<string | null>();
         for (const allocation of allocations) {
             if (allocation.categoryId === undefined || ids.has(allocation.categoryId)) {
                 throw new BadRequestException('Category allocations require unique category IDs including Uncategorized');
             }
             ids.add(allocation.categoryId);
-            const category = await this.validateCategory(manager, template.workspaceId, { kind: template.kind, categoryId: allocation.categoryId });
+            const category = await this.validateCategory(manager, template.workspaceId, { kind: template.kind, categoryId: allocation.categoryId }, validate);
             allocation.categoryName = category?.name ?? null;
             if (validate) {
                 if (this.cents(allocation.amount) <= 0) throw new BadRequestException('Category allocation amounts must be positive');
@@ -185,6 +330,7 @@ export class FinanceService {
                 budgetGroup: row.budgetGroup, notes: row.notes, date: row.cycleStart,
                 categoryId: item.categoryId, categoryName: item.categoryName,
                 recurringTemplateId: row.templateId, recurringCycleStart: row.cycleStart,
+                tripId: null, travelSplit: null,
                 isRecurringAllotment: true as const,
                 recurringStatus: item.actualAmount >= item.allottedAmount ? 'paid' as const : 'partial' as const,
                 recurringAllottedAmount: item.allottedAmount,
@@ -225,6 +371,7 @@ export class FinanceService {
             entry.workspaceId = workspaceId;
             entry.categoryId = dto.categoryId ?? null;
             entry.category = category;
+            await this.validateTravel(manager, workspace, entry);
             return this.categorizedView(await manager.save(FinanceEntry, entry));
         });
     }
@@ -239,9 +386,21 @@ export class FinanceService {
                 requireAccess(access, dto.kind, 'add');
                 requireAccess(access, dto.kind, 'edit');
             }
+            const splitChanged = dto.travelSplit != null && (
+                dto.travelSplit.paidByUserId !== entry.travelSplit?.paidByUserId ||
+                dto.travelSplit.shares.length !== entry.travelSplit?.shares.length ||
+                dto.travelSplit.shares.some(share => !entry.travelSplit?.shares.some(previous =>
+                    previous.userId === share.userId && previous.amount === share.amount))
+            );
+            const validateParticipants = splitChanged ||
+                (dto.tripId !== undefined && dto.tripId !== entry.tripId) ||
+                (dto.amount !== undefined && dto.amount !== entry.amount) ||
+                (dto.kind !== undefined && dto.kind !== entry.kind);
             manager.merge(FinanceEntry, entry, dto);
+            if (dto.tripId === null && dto.travelSplit === undefined) entry.travelSplit = null;
             this.validateGroup(workspace, entry);
             entry.category = await this.validateCategory(manager, workspaceId, entry);
+            await this.validateTravel(manager, workspace, entry, validateParticipants);
             return this.categorizedView(await manager.save(FinanceEntry, entry));
         });
     }
@@ -454,6 +613,7 @@ export class FinanceService {
                 const ids = new Set<string | null>();
                 const converted = [];
                 for (const item of conversion) {
+                    if (!item.categoryId) throw new BadRequestException(`Choose a ${row.kind} category for every allotment allocation`);
                     if (item.categoryId === undefined || ids.has(item.categoryId) || this.cents(item.allottedAmount) <= 0) {
                         throw new BadRequestException('Allocation edits require unique categories and positive allotted amounts');
                     }

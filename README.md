@@ -205,6 +205,8 @@ these scripts against the `public` schema in order:
 7. [Personal salary calculator settings](src/database/salary-preferences.sql).
 8. [Finance categories](src/database/finance-categories.sql).
 9. [Recurring category allocations](src/database/recurring-category-allocations.sql).
+10. [Travel trips](src/database/travel-trips.sql).
+11. [Travel category flag](src/database/finance-category-travel.sql).
 
 Alternatively, apply them using the non-pooling database connection. Verify
 the project matches the backend's configured connection before executing SQL.
@@ -463,14 +465,15 @@ Rerun this script when upgrading: it also replaces the legacy partial-default
 constraint so split member overpayments are not capped by the parent allotment.
 
 Template create/update accepts optional `categoryAllocations`:
-`[{ categoryId: string | null, amount: number, defaultPartialAmount?: number }]`.
+`[{ categoryId: string, amount: number, defaultPartialAmount?: number }]`.
 Responses additionally include server-resolved `categoryName: string | null`.
-IDs must be unique, including `null` (Uncategorized), and belong to the same
+IDs are required, must be unique, and belong to the same
 workspace and kind. Each amount is positive, supported, and precise to cents;
 the server derives parent `amount` from their sum, ignoring a supplied parent
 amount; parent amount may be omitted when a nonempty array is supplied.
 Omitted arrays preserve existing
-allocations on update; `[]` uses the legacy single-category behavior.
+allocations on update; `[]` uses the single-category behavior and requires
+a parent category.
 Paid defaults initialize each full amount, unpaid defaults initialize zero.
 Partial defaults require every row's explicit nonnegative supported amount, summing
 exactly to parent `defaultPartialAmount`, which remains greater than zero and
@@ -494,8 +497,8 @@ category payments.
 An existing unsplit or split snapshot may instead have its allocations explicitly
 set or edited with PATCH
 `{ cycleStart, actualAmount, categoryAllocations:
-[{ categoryId: string | null, allottedAmount: number, actualAmount: number }] }`.
-The nonempty array requires unique categories (including Uncategorized),
+[{ categoryId: string, allottedAmount: number, actualAmount: number }] }`.
+The nonempty array requires a category for each row and unique categories,
 positive supported cent-precise allotted amounts, and nonnegative supported
 actuals totaling the **current persisted**
 parent actual amount. Body `actualAmount` must also equal that current amount,
@@ -537,9 +540,9 @@ the existing `ApiResponse` envelope:
 
 | Method | Path | Request / response data |
 | --- | --- | --- |
-| GET | `/categories` | Array of `{ id, name, kind }` |
-| POST | `/categories` | `{ name, kind }` → `{ id, name, kind }` |
-| PATCH | `/categories/:id` | `{ name }` → `{ id, name, kind }`; kind is immutable |
+| GET | `/categories` | Array of `{ id, name, kind, isTravel }` |
+| POST | `/categories` | `{ name, kind, isTravel? }` → `{ id, name, kind, isTravel }` |
+| PATCH | `/categories/:id` | `{ name?, isTravel? }` → `{ id, name, kind, isTravel }`; kind is immutable |
 | DELETE | `/categories/:id` | `{ id }` |
 
 `kind` is `income`, `expense`, or `savings`. Names are trimmed, nonempty, at most
@@ -549,11 +552,37 @@ Add/Edit/Delete permission. Listing includes kinds with View permission; users
 with Recurring View may list all three kinds for template selection. No new
 permission module is introduced.
 
+`isTravel` is a boolean classification of an **expense category**, defaulting
+to `false` on create and for existing categories. PATCH may change just the
+flag: omitting it preserves its current value, and `false` clears it. Omitted
+names also remain unchanged. Strings, numbers and `null` are rejected. Setting
+`isTravel: true` on income or savings categories returns 400 with
+`Only expense categories can be travel categories`; the database enforces the
+same expense-only invariant. Existing permission and workspace checks apply.
+This flag does not require a trip ID on expense writes, link expenses to trips,
+or retroactively alter entries, recurring templates or immutable snapshots.
+
+**Before deploying this flag**, apply
+[`src/database/finance-category-travel.sql`](src/database/finance-category-travel.sql)
+after `finance-categories.sql`, using the existing manual SQL deployment process.
+The transactional, rerunnable additive migration adds `isTravel` as non-null with
+default `false` and an expense-only check. It performs no data updates or
+snapshot rewrites. Apply it before running the updated backend against production;
+production synchronization remains disabled. Development synchronization creates
+the matching column and check. No migration is automatically run by this code.
+
 Entry and recurring template create/update bodies accept optional nullable UUID
 `categoryId`. Omission preserves an existing selection on updates; `null` clears
 it. The category must belong to the same workspace and match the final record
-kind (including kind changes), otherwise the API returns 400. Legacy requests
-without a category remain supported. Entries and templates return nullable
+kind (including kind changes), otherwise the API returns 400. Ordinary entries
+may omit or clear their category. Recurring template create/update and new
+allotment generation require a category, or a nonempty split with a category
+for every allocation, for income, expense, and savings alike. Missing categories
+return 400 with guidance to choose or create a category. Cycle allocation edits
+also require category IDs; existing non-null snapshot IDs remain valid after
+category deletion. Historical uncategorized records remain viewable, but live
+templates must be categorized before editing or generating a new cycle.
+Entries and templates return nullable
 `categoryId` and `categoryName`, resolving the current category name. No category
 relation object is exposed.
 
@@ -570,7 +599,8 @@ as “Uncategorized”.
 
 Focused tests: `npm test -- src/finance/finance.dto.spec.ts src/finance/finance.service.spec.ts`.
 The opt-in PostgreSQL suite (`src/finance/finance.postgres.spec.ts`) additionally
-tests migration reruns, database uniqueness, and deletion retention; run it only
+tests migration reruns, category travel API persistence and its database check,
+database uniqueness, and deletion retention; run it only
 against an explicitly configured disposable `FINANCE_TEST_DATABASE_URL`.
 
 ## Workspace members (Phase 1)
@@ -633,6 +663,86 @@ deployment, apply [the finance schema](src/database/finance.sql) once against th
 existing workspace database, for example `psql "$DATABASE_URL" -v ON_ERROR_STOP=1
 -f src/database/finance.sql`. This script does not reconcile or delete old EMI
 values. Back up and reconcile those separately as described above.
+
+## Travel trips and shared expenses
+
+All routes use the existing cookie/JWT authentication and response envelope
+`{ success: true, message, data }`. The prefix is
+`/workspace/:workspaceId/finance`; path identifiers are UUIDs.
+
+| Route | Expense permission | Data |
+| --- | --- | --- |
+| `GET /travelers` | View | `{ id, name, email }[]` |
+| `GET /trips` | View | Trip records |
+| `GET /trips/:id` | View | One trip |
+| `POST /trips` | Add | Created trip |
+| `PATCH /trips/:id` | Edit | Updated trip |
+| `DELETE /trips/:id` | Delete | `{ id }` |
+
+A trip record is
+`{ id, name, destination, startDate: string | null, endDate: string | null, budget: number | null }`.
+Creation requires a trimmed, nonempty `name` (maximum 100 characters) and
+`destination` (maximum 200). Dates are optional `YYYY-MM-DD` values; start must
+not follow end when both exist. Budget is optional, nonnegative, and uses the
+workspace currency; there is no trip currency field. PATCH preserves omitted
+fields and accepts `null` to clear dates or budget.
+
+Travelers are the current workspace owner and members, deduplicated by **user
+ID**, not membership ID. Expense readers can list these display names and
+emails without workspace editing/member-management access. No unrelated users
+are exposed; frontend selectors must use these IDs.
+
+Ordinary finance entry POST/PATCH accepts these optional, nullable fields:
+
+```ts
+tripId?: string | null;
+travelSplit?: {
+  paidByUserId: string;
+  shares: { userId: string; amount: number }[];
+} | null;
+```
+
+Entry responses (including the entries list) contain `tripId` and `travelSplit`,
+defaulting to `null`. Travel tags are restricted to ordinary **expenses**:
+income, savings, recurring templates, and recurring actual entries cannot be
+tagged. A split requires a trip in this workspace. The payer and each unique
+share participant must be current workspace users. Shares use currency amounts
+(not integer-cent API values), with at most two decimal places; zero shares are
+allowed, but the nonempty share list must sum exactly in integer cents to the
+positive full expense. The payer need not have a share.
+
+Legacy PATCH requests omitting these fields preserve metadata. Changing the
+amount with an existing split requires matching replacement shares or explicit
+`travelSplit: null`; mismatches fail rather than silently discarding shares.
+`tripId: null` clears the existing split as well. Sending a nonnull split with
+no trip is rejected. Moving an expense to another trip preserves its split
+unless explicitly changed.
+
+Historical splits are retained when a participant leaves the workspace.
+Unrelated edits (including full ordinary-field payloads with unchanged amount
+and kind) preserve those splits whether travel metadata is omitted or supplied
+unchanged. Changing the trip, amount, or kind, or supplying a changed nonnull
+replacement split, revalidates current workspace participants. Clear the split
+or replace departed travelers when
+making such changes. Traveler selectors list only current users; frontend
+historical displays should label unavailable IDs as former members rather than
+silently dropping their shares.
+
+Trip expenses remain ordinary finance records, counted **once at full amount**
+in balances and budget totals. Shares are attribution only: frontend travel
+reports must not add them to ordinary expense totals. Deleting a trip
+transactionally detaches its expenses and clears their splits, without deleting
+financial records or changing their amounts. A composite database foreign key
+prevents cross-workspace trip links. The migration also installs a trigger to
+detach expenses on direct SQL trip deletion; development synchronization alone
+does not install this trigger (API deletion still detaches transactionally).
+
+Before deploying this backend, an operator must apply the additive, rerunnable
+[travel migration](src/database/travel-trips.sql) after the existing finance
+schema and documented migrations. No production migrations are automatically
+run by the application. The PostgreSQL integration suite applies it twice in a
+disposable schema, checks HTTP contracts and database tenant constraints, and
+verifies expense retention on API and direct SQL deletion.
 
 ## Run tests
 

@@ -23,6 +23,11 @@ export interface CategoryAllotment {
     actualAmount: number;
 }
 
+export interface TravelSplit {
+    paidByUserId: string;
+    shares: { userId: string; amount: number }[];
+}
+
 abstract class WorkspaceRecord {
     @PrimaryGeneratedColumn('uuid')
     id!: string;
@@ -40,12 +45,16 @@ abstract class WorkspaceRecord {
 @Index('finance_categories_name_kind_idx', { synchronize: false })
 @Check('finance_category_kind_check', `"kind" IN ('income', 'expense', 'savings')`)
 @Check('finance_category_name_check', `char_length(name) BETWEEN 1 AND 100 AND name = btrim(name)`)
+@Check('finance_category_travel_check', `NOT "isTravel" OR kind = 'expense'`)
 export class FinanceCategory extends WorkspaceRecord {
     @Column({ type: 'varchar', length: 100 })
     name!: string;
 
     @Column({ type: 'varchar', length: 10 })
     kind!: FinanceKind;
+
+    @Column({ type: 'boolean', default: false })
+    isTravel!: boolean;
 }
 
 abstract class FinanceFields extends WorkspaceRecord {
@@ -77,8 +86,46 @@ abstract class LiveFinanceFields extends FinanceFields {
     category?: Relation<FinanceCategory> | null;
 }
 
+@Entity('travel_trips')
+@Index(['workspaceId', 'id'], { unique: true })
+@Check('travel_trip_dates_check', `"startDate" IS NULL OR "endDate" IS NULL OR "startDate" <= "endDate"`)
+@Check('travel_trip_budget_check', `budget IS NULL OR budget >= 0`)
+export class TravelTrip extends WorkspaceRecord {
+    @Column({ type: 'varchar', length: 100 })
+    name!: string;
+
+    @Column({ type: 'varchar', length: 200 })
+    destination!: string;
+
+    @Column({ type: 'date', nullable: true })
+    startDate!: string | null;
+
+    @Column({ type: 'date', nullable: true })
+    endDate!: string | null;
+
+    @Column({
+        type: 'numeric', precision: 16, scale: 2, nullable: true,
+        transformer: { to: (value: number | null) => value, from: (value: string | null) => value === null ? null : Number(value) },
+    })
+    budget!: number | null;
+}
+
 @Entity('finance_entries')
+@Check('finance_entry_travel_check', `("tripId" IS NULL AND "travelSplit" IS NULL) OR ("tripId" IS NOT NULL AND kind = 'expense' AND "recurringTemplateId" IS NULL AND "recurringCycleStart" IS NULL)`)
 export class FinanceEntry extends LiveFinanceFields {
+    @Column({ type: 'uuid', nullable: true })
+    tripId!: string | null;
+
+    @ManyToOne(() => TravelTrip, { nullable: true, onDelete: 'RESTRICT' })
+    @JoinColumn([
+        { name: 'workspaceId', referencedColumnName: 'workspaceId' },
+        { name: 'tripId', referencedColumnName: 'id' },
+    ])
+    trip?: Relation<TravelTrip> | null;
+
+    @Column({ type: 'jsonb', nullable: true })
+    travelSplit!: TravelSplit | null;
+
     @Column({ type: 'date' })
     date!: string;
 
